@@ -614,8 +614,8 @@ pub fn compose(vs: Option<(&Declaration, &Program)>, ps: Option<&Program>, lit: 
         s = s.replace("@interpolate(linear) ", "");
         for stage in 2..4 {
             s = s.replace(
-                &format!("in.uv0, in.uv1, in.cam_pos, stage{stage}_tex"),
-                &format!("in.uv2, in.uv3, in.cam_pos, stage{stage}_tex"),
+                &format!("in.uv0, in.uv1, in.cam_pos, in.reflection, stage{stage}_tex"),
+                &format!("in.uv2, in.uv3, in.cam_pos, in.reflection, stage{stage}_tex"),
             );
         }
     }

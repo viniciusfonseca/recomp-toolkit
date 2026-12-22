@@ -29,6 +29,11 @@ fn lighting_color(c: u32) -> vec4<f32> {
     return vec4<f32>(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u),
                      f32(c & 255u), f32((c >> 24u) & 255u)) / 255.0;
 }
+fn view_normal(input_normal: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(lighting.normal[0].xyz, input_normal),
+                           dot(lighting.normal[1].xyz, input_normal),
+                           dot(lighting.normal[2].xyz, input_normal));
+}
 fn evaluate_lighting(position: vec3<f32>, input_normal: vec3<f32>,
                      color: vec4<f32>, has_color: bool) -> vec4<f32> {
     let sources = lighting.flags.z;
@@ -39,9 +44,7 @@ fn evaluate_lighting(position: vec3<f32>, input_normal: vec3<f32>,
     let diffuse = select(lighting.diffuse, color, has_color && (sources & 1u) != 0u);
     let ambient = select(lighting.ambient, color, has_color && (sources & 2u) != 0u);
     let emissive = select(lighting.emissive, color, has_color && (sources & 4u) != 0u);
-    var normal = vec3<f32>(dot(lighting.normal[0].xyz, input_normal),
-                           dot(lighting.normal[1].xyz, input_normal),
-                           dot(lighting.normal[2].xyz, input_normal));
+    var normal = view_normal(input_normal);
     if (lighting.flags.y != 0u) { normal = lighting_normalize(normal); }
     let view_position = (lighting.world_view * vec4<f32>(position, 1.0)).xyz;
     var rgb = emissive.xyz + ambient.xyz * lighting.global_ambient.xyz;

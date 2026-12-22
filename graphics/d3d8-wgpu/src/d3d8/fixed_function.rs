@@ -628,10 +628,6 @@ pub struct StageUniform {
     pub active: u32,
     /// `D3DTSS_TEXCOORDINDEX`: 0 or 1.
     pub tex_coord_index: u32,
-    /// Resolved coordinate generation: [`crate::d3d8::state::TEXCOORD_GEN_PASSTHRU`]
-    /// or [`crate::d3d8::state::TEXCOORD_GEN_CAMERASPACEPOSITION`]. The latter
-    /// ignores `tex_coord_index`/`tex_coord_available` and derives the
-    /// coordinate from the camera-space vertex position.
     pub tex_coord_gen: u32,
     /// Nonzero when the FVF carries the set `tex_coord_index` selected. Zero
     /// makes the shader sample `(0, 0)`, matching WineD3D and DXVK for an
@@ -1008,6 +1004,7 @@ struct VertexOutput {
     // so the fragment stage can apply the projective texture matrix there.
     @location(6) cam_pos: vec4<f32>,
     @location(9) specular_alpha: f32,
+    @location(10) reflection: vec3<f32>,
 };
 
 @vertex
@@ -1273,6 +1270,7 @@ fn eval_stage(
     uv0: vec2<f32>,
     uv1: vec2<f32>,
     cam_pos: vec4<f32>,
+    reflection: vec3<f32>,
     tex: texture_2d<f32>,
     samp: sampler,
 ) -> vec4<f32> {
@@ -1282,6 +1280,8 @@ fn eval_stage(
     var uv = uv0;
     if (s.tex_coord_gen == 1u) {
         uv = camera_space_texcoord(cam_pos, s.tex_transform);
+    } else if (s.tex_coord_gen == 2u) {
+        uv = (s.tex_transform * vec4<f32>(reflection, 1.0)).xy;
     } else {
         // An FVF that does not carry the selected set leaves the coordinate
         // uninitialized; WineD3D and DXVK both resolve that to (0, 0).
@@ -1365,10 +1365,10 @@ fn alpha_test_pass(alpha: f32) -> bool {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = in.color;
-    let r0 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos, stage0_tex, stage0_sampler);
-    let r1 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[1], r0, diffuse, in.uv0, in.uv1, in.cam_pos, stage1_tex, stage1_sampler);
-    let r2 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[2], r1, diffuse, in.uv0, in.uv1, in.cam_pos, stage2_tex, stage2_sampler);
-    let r3 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[3], r2, diffuse, in.uv0, in.uv1, in.cam_pos, stage3_tex, stage3_sampler);
+    let r0 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos, in.reflection, stage0_tex, stage0_sampler);
+    let r1 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[1], r0, diffuse, in.uv0, in.uv1, in.cam_pos, in.reflection, stage1_tex, stage1_sampler);
+    let r2 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[2], r1, diffuse, in.uv0, in.uv1, in.cam_pos, in.reflection, stage2_tex, stage2_sampler);
+    let r3 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[3], r2, diffuse, in.uv0, in.uv1, in.cam_pos, in.reflection, stage3_tex, stage3_sampler);
     if (!alpha_test_pass(r3.a)) {
         discard;
     }
@@ -2075,6 +2075,14 @@ pub fn gpu_lit_source(mut source: String, fvf: u32) -> String {
     source = source.replacen(
         "    out.color = in.color;",
         &format!("    out.color = evaluate_lighting(in.position, in.normal, {color});"),
+        1,
+    );
+    source = source.replacen(
+        "    out.cam_pos = fog.world_view * vec4<f32>(in.position, 1.0);",
+        r#"    out.cam_pos = fog.world_view * vec4<f32>(in.position, 1.0);
+    if ((lighting.flags.z & 16u) != 0u) {
+        out.reflection = reflect(lighting_normalize(out.cam_pos.xyz), lighting_normalize(view_normal(in.normal)));
+    }"#,
         1,
     );
     source.push_str(include_str!("gpu_lighting.wgsl"));

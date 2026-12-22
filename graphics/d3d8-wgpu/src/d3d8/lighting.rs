@@ -333,13 +333,20 @@ impl DeviceState {
     /// Unsafe positional attenuation stays on the CPU path, which retains its
     /// named per-vertex denominator diagnostic. Specular draws remain rejected
     /// by validate_draw; ProcessVertices always retains the CPU evaluator.
-    pub(crate) fn gpu_lighting_uniform(&self) -> Result<Option<LightingUniform>, RenderError> {
+    pub(crate) fn gpu_lighting_uniform(
+        &self,
+        reflection: bool,
+    ) -> Result<Option<LightingUniform>, RenderError> {
         use bytemuck::Zeroable;
         let setup = self.lighting_setup()?;
         let s = &self.states;
         let mut out = LightingUniform::zeroed();
         out.world_view = setup.world_view.rows;
-        if let Some(normal) = setup.normal_matrix {
+        let mut normal_matrix = setup.normal_matrix;
+        if reflection && normal_matrix.is_none() {
+            normal_matrix = Some(inverse3(setup.world_view)?);
+        }
+        if let Some(normal) = normal_matrix {
             out.normal = normal.map(|r| [r[0], r[1], r[2], 0.0]);
         }
         out.diffuse = self.material.diffuse;
@@ -353,7 +360,8 @@ impl DeviceState {
             color_source(s.diffuse_material_source)
                 | color_source(s.ambient_material_source) << 1
                 | color_source(s.emissive_material_source) << 2
-                | u32::from(s.color_vertex) << 3,
+                | u32::from(s.color_vertex) << 3
+                | u32::from(reflection) << 4,
             0,
         ];
         if s.lighting {
@@ -852,7 +860,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(LightingUniform, flags), 176);
         assert_eq!(std::mem::offset_of!(LightingUniform, lights), 192);
         let mut state = directional();
-        assert!(state.gpu_lighting_uniform().unwrap().is_some());
+        assert!(state.gpu_lighting_uniform(false).unwrap().is_some());
         for attenuation0 in [0.0, -1.0, f32::INFINITY, f32::NAN] {
             state
                 .set_light(
@@ -866,7 +874,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            assert!(state.gpu_lighting_uniform().unwrap().is_none());
+            assert!(state.gpu_lighting_uniform(false).unwrap().is_none());
             assert!(
                 state
                     .light_vertices(
@@ -907,10 +915,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(state.gpu_lighting_uniform().is_err());
+        assert!(state.gpu_lighting_uniform(false).is_err());
         state.light_enable(0, false).unwrap();
         state.world = Mat4::scale(0.0, 1.0, 1.0);
-        assert!(state.gpu_lighting_uniform().is_err());
+        assert!(state.gpu_lighting_uniform(false).is_err());
     }
 
     #[test]

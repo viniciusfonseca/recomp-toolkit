@@ -2156,7 +2156,10 @@ impl Device {
                     count as usize,
                     vertices.stride as usize,
                 ) {
-                    survey_or_skip!(self.state.gpu_lighting_uniform())
+                    let reflection = stages.iter().any(|stage| {
+                        stage.active && stage.tex_coord_gen == super::state::TEXCOORD_GEN_REFLECTION
+                    });
+                    survey_or_skip!(self.state.gpu_lighting_uniform(reflection))
                 } else {
                     None
                 }

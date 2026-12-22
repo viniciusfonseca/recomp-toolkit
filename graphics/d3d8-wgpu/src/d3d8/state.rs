@@ -34,6 +34,7 @@ pub const TEXCOORD_GEN_PASSTHRU: u32 = 0;
 /// `D3DTSS_TCI_CAMERASPACEPOSITION`: the stage generates its coordinate from
 /// the camera-space vertex position (`view * world * position`, `w = 1`).
 pub const TEXCOORD_GEN_CAMERASPACEPOSITION: u32 = 1;
+pub const TEXCOORD_GEN_REFLECTION: u32 = 2;
 
 /// A resolved texture stage, ready for the pipeline/shader.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,8 +52,6 @@ pub struct TextureStage {
     /// `D3DTSS_TEXCOORDINDEX`: which vertex texture-coordinate set to sample
     /// (`0` or `1`). The guest's three TSS functions only emit plain `0`/`1`.
     pub tex_coord_index: u32,
-    /// Resolved `D3DTSS_TEXCOORDINDEX` generation mode:
-    /// [`TEXCOORD_GEN_PASSTHRU`] or [`TEXCOORD_GEN_CAMERASPACEPOSITION`].
     pub tex_coord_gen: u32,
     /// `D3DTSS_TEXTURETRANSFORMFLAGS`: 0 when disabled, `D3DTTFF_COUNT2`
     /// (2) for the affine 4x4 transform the guest's engine emits. Other
@@ -796,11 +795,6 @@ impl DeviceState {
         let alpha_arg1 = arg("D3DTSS_ALPHAARG1", raw(Ts::AlphaArg1, d3dta::TEXTURE))?;
         let alpha_arg2 = arg("D3DTSS_ALPHAARG2", raw(Ts::AlphaArg2, d3dta::CURRENT))?;
         let tex_coord_index = raw(Ts::TexCoordIndex, 0);
-        // D3DTSS_TEXCOORDINDEX packs a coordinate-generation mode in the high
-        // word and the vertex coordinate-set index in the low word. Only
-        // passthru (D3DTSS_TCI_PASSTHRU, sets 0/1) and CAMERASPACEPOSITION are
-        // implemented. CAMERASPACENORMAL and CAMERASPACEREFLECTIONVECTOR are
-        // named refusals rather than silently treating the low word as a set.
         const TCI_CAMERASPACENORMAL: u32 = 0x0001_0000;
         const TCI_CAMERASPACEPOSITION: u32 = 0x0002_0000;
         const TCI_CAMERASPACEREFLECTIONVECTOR: u32 = 0x0003_0000;
@@ -827,11 +821,7 @@ impl DeviceState {
                     "D3DTSS_TEXCOORDINDEX = {tex_coord_index:#010x} (D3DTSS_TCI_CAMERASPACENORMAL) is not implemented"
                 )));
             }
-            TCI_CAMERASPACEREFLECTIONVECTOR => {
-                return Err(fail(format!(
-                    "D3DTSS_TEXCOORDINDEX = {tex_coord_index:#010x} (D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR) is not implemented"
-                )));
-            }
+            TCI_CAMERASPACEREFLECTIONVECTOR => (TEXCOORD_GEN_REFLECTION, 0),
             other => {
                 return Err(fail(format!(
                     "D3DTSS_TEXCOORDINDEX = {tex_coord_index:#010x} uses unsupported generation mode {other:#010x}"
@@ -858,7 +848,13 @@ impl DeviceState {
         // last component COUNT3 selects) divides the first two. Other counts and modes stay named refusals on each
         // generation path rather than being silently ignored.
         let tex_transform = match (tex_coord_gen, transform_flags) {
-            (TEXCOORD_GEN_PASSTHRU, 0) => Mat4::IDENTITY,
+            (TEXCOORD_GEN_PASSTHRU | TEXCOORD_GEN_REFLECTION, 0) => Mat4::IDENTITY,
+            (TEXCOORD_GEN_REFLECTION, 2 | 3) => texture_transforms[stage as usize],
+            (TEXCOORD_GEN_REFLECTION, other) => {
+                return Err(fail(format!(
+                    "D3DTSS_TEXTURETRANSFORMFLAGS = {other:#010x} is unsupported for D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR"
+                )));
+            }
             (TEXCOORD_GEN_PASSTHRU, 2) => texture_transforms[stage as usize],
             (TEXCOORD_GEN_CAMERASPACEPOSITION, 0x103) => texture_transforms[stage as usize],
             (TEXCOORD_GEN_PASSTHRU, other) => {
@@ -2280,7 +2276,6 @@ mod tests {
             state.set_texture_stage_state(0, 24, ttf).unwrap();
             state.resolve_texture_stage(0, true).unwrap_err().cause
         }
-        // The other camera-space generation modes are refused by name.
         assert!(resolve(0x10000, 0x103).contains("CAMERASPACENORMAL"));
         assert!(resolve(0x30000, 0x103).contains("CAMERASPACEREFLECTIONVECTOR"));
         // A generated coordinate cannot also name a vertex set.
