@@ -29,11 +29,12 @@ struct Named {
 // The keys a script has any reason to press. DirectInput set-1 scan codes, the
 // same numbers input.cpp maps the real keyboard to.
 const Named kKeys[] = {
-    {"ESCAPE", 0x01}, {"RETURN", 0x1c}, {"SPACE", 0x39},    {"TAB", 0x0f},   {"BACK", 0x0e},
-    {"UP", 0xc8},     {"DOWN", 0xd0},   {"LEFT", 0xcb},     {"RIGHT", 0xcd}, {"PAUSE", 0xc5},
-    {"P", 0x19},      {"Y", 0x15},      {"N", 0x31},        {"F10", 0x44},   {"F1", 0x3b},
-    {"F2", 0x3c},     {"F3", 0x3d},     {"F4", 0x3e},       {"1", 0x02},     {"2", 0x03},
-    {"3", 0x04},      {"LSHIFT", 0x2a}, {"LCONTROL", 0x1d}, {"LALT", 0x38},  {"F11", 0x57},
+    {"PERIOD", 0x34}, {"COMMA", 0x33}, {"ESCAPE", 0x01}, {"RETURN", 0x1c}, {"SPACE", 0x39},
+    {"TAB", 0x0f},    {"BACK", 0x0e},  {"UP", 0xc8},     {"DOWN", 0xd0},   {"LEFT", 0xcb},
+    {"RIGHT", 0xcd},  {"PAUSE", 0xc5}, {"P", 0x19},      {"Y", 0x15},      {"N", 0x31},
+    {"F10", 0x44},    {"F1", 0x3b},    {"F2", 0x3c},     {"F3", 0x3d},     {"F4", 0x3e},
+    {"1", 0x02},      {"2", 0x03},     {"3", 0x04},      {"LSHIFT", 0x2a}, {"LCONTROL", 0x1d},
+    {"LALT", 0x38},   {"F11", 0x57},
 };
 const int kKeyCount = (int)(sizeof kKeys / sizeof kKeys[0]);
 

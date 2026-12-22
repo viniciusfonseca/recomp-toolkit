@@ -194,6 +194,7 @@ struct StreamRecord {
     bool active = false;   // converted, and being fed by Unlock
     bool refused = false;  // this host cannot stream; stay on re-submission
     bool fed_once = false; // ring_end names a real feed, not the seed
+    bool half_refill = false;
     uint32_t ring_end = 0; // ring offset just past the last byte fed
 };
 
@@ -228,6 +229,7 @@ void stream_reset(uint32_t id) {
     if (StreamRecord *r = stream_for(id)) {
         r->active = false;
         r->fed_once = false;
+        r->half_refill = false;
         r->ring_end = 0;
     }
 }
@@ -780,6 +782,7 @@ bool stream_feed(ComObj *b, StreamRecord *r, uint32_t off, uint32_t len) {
                  "following the guest rather than the ring",
                  off, r->ring_end);
     }
+    const bool first_refill = !r->fed_once;
     r->fed_once = true;
     uint32_t first = len;
     uint32_t second = 0;
@@ -791,6 +794,20 @@ bool stream_feed(ComObj *b, StreamRecord *r, uint32_t off, uint32_t len) {
         return false;
     if (second && !stream_queue_run(b, 0, second))
         return false;
+    const uint32_t half = b->buf_bytes / 2;
+    const bool aligned = half && half * 2 == b->buf_bytes && (off == 0 || off == half) &&
+                         b->block_align && !(half % b->block_align);
+    const bool initial_half = first_refill && off == 0 && b->buf_bytes == b->rate * b->block_align;
+    if (aligned && (initial_half || (r->half_refill && off == r->ring_end)) && len < half &&
+        (live_position(b) < half) != (off < half)) {
+        // A short final refill leaves the previous lap audible until Stop is polled.
+        std::vector<uint8_t> silence(half - len, b->bits == 8 ? 0x80 : 0);
+        int32_t written = host_audio_write(b->channel, silence.data(), off + len, half - len);
+        ATRACE("dsound: short refill buffer %u, cleared %d trailing bytes", b->id, written);
+        if (written > 0)
+            len += uint32_t(written);
+    }
+    r->half_refill = aligned && len == half;
     r->ring_end = (off + len) % b->buf_bytes;
     return true;
 }

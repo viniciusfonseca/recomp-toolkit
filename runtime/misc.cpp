@@ -2178,6 +2178,20 @@ void m_mmioDescend(X86 *c) {
     MmioFile &f = it->second;
     uint32_t want_ckid = rd32(pck + MMCKINFO_OFF_ckid);
     uint32_t want_fcc = rd32(pck + MMCKINFO_OFF_fccType);
+    if (!f.memory) {
+        long pos = ftell(f.fp);
+        if (pos < 0 || fseek(f.fp, 0, SEEK_END) != 0) {
+            set_eax(c, MMIOERR_CANNOTSEEK);
+            return;
+        }
+        long length = ftell(f.fp);
+        if (fseek(f.fp, pos, SEEK_SET) != 0 || length < 0 || length > INT32_MAX) {
+            set_eax(c, MMIOERR_CANNOTSEEK);
+            return;
+        }
+        f.pos = uint32_t(pos);
+        f.length = uint32_t(length);
+    }
     uint32_t start = f.pos, end = f.length;
     if (parent && gm_valid(parent, MMCKINFO_SIZE)) {
         uint32_t poff = rd32(parent + MMCKINFO_OFF_dwDataOffset);
@@ -2186,17 +2200,22 @@ void m_mmioDescend(X86 *c) {
         // For a RIFF/LIST parent dwDataOffset points at its form type; the
         // children begin after it. cksize includes the form type, so the
         // bound is dwDataOffset + cksize.
-        start = (pckid == FOURCC_RIFF || pckid == FOURCC_LIST) ? poff + 4 : poff;
+        if (poff > f.length || psize > f.length - poff) {
+            set_eax(c, MMIOERR_CHUNKNOTFOUND);
+            return;
+        }
+        start = std::max(start, (pckid == FOURCC_RIFF || pckid == FOURCC_LIST) ? poff + 4 : poff);
         end = poff + psize;
     }
-    while (start + 8 <= end && start + 8 <= f.length) {
+    while (start <= end && end - start >= 8) {
         uint32_t hdr[2];
         if (mmio_read_at(f, start, hdr, 8) != 8)
             break;
         uint32_t ckid = hdr[0], cksize = hdr[1];
         bool form = ckid == FOURCC_RIFF || ckid == FOURCC_LIST;
         uint32_t fcc = 0;
-        if (form && mmio_read_at(f, start + 8, &fcc, 4) != 4)
+        if (cksize > end - start - 8 ||
+            (form && (cksize < 4 || mmio_read_at(f, start + 8, &fcc, 4) != 4)))
             break;
         bool match;
         if (flags & MMIO_FINDRIFF)
@@ -2214,7 +2233,7 @@ void m_mmioDescend(X86 *c) {
                 wr32(pck + MMCKINFO_OFF_fccType, fcc);
             wr32(pck + MMCKINFO_OFF_dwDataOffset, start + 8);
             wr32(pck + MMCKINFO_OFF_dwFlags, 0);
-            f.pos = start + 8;
+            f.pos = start + (form ? 12 : 8);
             set_eax(c, 0);
             return;
         }
@@ -2237,7 +2256,13 @@ void m_mmioAscend(X86 *c) {
     }
     uint32_t off = rd32(pck + MMCKINFO_OFF_dwDataOffset);
     uint32_t size = rd32(pck + MMCKINFO_OFF_cksize);
-    it->second.pos = off + ((size + 1) & ~1u);
+    uint64_t next = uint64_t(off) + size + (size & 1u);
+    if (next > INT32_MAX ||
+        (!it->second.memory && fseek(it->second.fp, long(next), SEEK_SET) != 0)) {
+        set_eax(c, MMIOERR_CANNOTSEEK);
+        return;
+    }
+    it->second.pos = uint32_t(next);
     wr32(pck + MMCKINFO_OFF_dwFlags, rd32(pck + MMCKINFO_OFF_dwFlags) & ~MMIO_DIRTY);
     set_eax(c, 0);
 }
