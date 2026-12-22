@@ -102,6 +102,8 @@ def game_defines(game_dir, build_root):
 def configure(preset, extra=(), build_dir=None):
     """Configure a preset; `build_dir` overrides the preset's binary directory."""
     command = [cmake_tool("cmake"), "--preset", preset, "-DPython3_EXECUTABLE=" + sys.executable]
+    if sdl_source := os.environ.get("FETCHCONTENT_SOURCE_DIR_SDL3"):
+        command.append("-DFETCHCONTENT_SOURCE_DIR_SDL3=" + str(Path(sdl_source).resolve()))
     dependencies = ROOT.parent / "dependencies"
     if (dependencies / "manifest.json").is_file():
         manifest = json.loads((dependencies / "manifest.json").read_text())
