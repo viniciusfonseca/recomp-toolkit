@@ -1496,6 +1496,7 @@ pub mod ffi {
         ) -> Status;
         fn reset_device(device: &mut Device, params: &PresentParams) -> Status;
         fn global_reset(device: &mut Device) -> ValuesResult;
+        fn discard_texture_uploads(device: &mut Device);
         fn gpu_enabled(device: &Device) -> bool;
         fn device_info(device: &Device) -> DeviceInfoResult;
         fn set_stream(device: &mut Device, buffer_id: u32, stride: u32) -> BindingResult;
@@ -1649,6 +1650,7 @@ pub mod ffi {
         ) -> Status;
         fn release_texture(device: &mut Device, texture_id: u32);
         fn set_transform(device: &mut Device, kind: u32, values: &[f32]) -> Status;
+        fn get_transform(device: &Device, kind: u32) -> FloatValuesResult;
         fn set_viewport(device: &mut Device, viewport: &Viewport) -> Status;
         fn get_viewport(device: &Device) -> ViewportResult;
         fn set_material(device: &mut Device, material: &Material) -> Status;
@@ -2451,6 +2453,7 @@ fn validate_present_params(params: &PresentParams) -> Result<u32, RenderError> {
     use crate::d3d8::format::{self, DepthFormat};
     const SWAPEFFECT_DISCARD: u32 = 1;
     const SWAPEFFECT_FLIP: u32 = 2;
+    const SWAPEFFECT_COPY: u32 = 3;
     const SWAPEFFECT_COPY_VSYNC: u32 = 4;
     const PRESENT_INTERVAL_IMMEDIATE: u32 = 0x8000_0000;
     let invalid = |what: &str| RenderError::invalid("reset", what);
@@ -2471,6 +2474,7 @@ fn validate_present_params(params: &PresentParams) -> Result<u32, RenderError> {
         return Err(invalid("unsupported backbuffer count or multisample type"));
     }
     let swap_ok = params.swap_effect == SWAPEFFECT_DISCARD
+        || params.swap_effect == SWAPEFFECT_COPY
         || params.swap_effect == SWAPEFFECT_COPY_VSYNC
         || (params.swap_effect == SWAPEFFECT_FLIP && params.windowed == 0);
     if !swap_ok {
@@ -2489,6 +2493,12 @@ fn validate_present_params(params: &PresentParams) -> Result<u32, RenderError> {
     match depth {
         Some(value) => Ok(value.d3dformat()),
         None => Err(invalid("autodepth enabled without a depth format")),
+    }
+}
+
+pub fn discard_texture_uploads(device: &mut Device) {
+    if let Some(renderer) = device.gpu.as_mut() {
+        renderer.discard_texture_uploads();
     }
 }
 
@@ -3407,6 +3417,24 @@ pub fn d3d7_texture_stage_state_was_set(state: &Device7State, stage: u32, index:
         .and_then(|row| row.get(index as usize))
         .copied()
         .unwrap_or(false)
+}
+
+pub fn get_transform(device: &Device, kind: u32) -> FloatValuesResult {
+    let state = device.state();
+    let matrix = match kind {
+        256 => &state.world,
+        2 => &state.view,
+        3 => &state.projection,
+        16..=23 => &state.texture_transforms[(kind - 16) as usize],
+        _ => return FloatValuesResult {
+            status: status(StatusCode::InvalidArgument, "GetTransform: invalid matrix"),
+            values: Vec::new(),
+        },
+    };
+    FloatValuesResult {
+        status: status(StatusCode::Ok, ""),
+        values: matrix.rows.concat(),
+    }
 }
 
 pub fn d3d7_get_transform(state: &Device7State, index: u32) -> FloatValuesResult {

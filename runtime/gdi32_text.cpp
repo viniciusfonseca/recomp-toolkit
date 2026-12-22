@@ -187,6 +187,54 @@ Pen pen_of(uint32_t hdc) {
     pen.metrics = truetype_metrics(pen.face, pen.scale);
     return pen;
 }
+template <bool Wide> void glyph_outline(X86 *c) {
+    const uint32_t hdc = arg(c, 0), ch = arg(c, 1), format = arg(c, 2), metrics = arg(c, 3);
+    const uint32_t capacity = arg(c, 4), buffer = arg(c, 5), mat = arg(c, 6);
+    set_eax(c, UINT32_MAX);
+    if (!dc_of(hdc) || !metrics || !gm_valid(metrics, 20) || !mat || !gm_valid(mat, 16))
+        return;
+    if (rd32(mat) != 65536 || rd32(mat + 4) || rd32(mat + 8) || rd32(mat + 12) != 65536 ||
+        !(format <= 1 || (format >= 4 && format <= 6))) {
+        log_once("gdi-glyph-format", "GetGlyphOutline: unsupported format or transform");
+        return;
+    }
+    Pen pen = pen_of(hdc);
+    if (!pen.face) {
+        pen.face = truetype_windows_substitute("Arial", 400);
+        if (!pen.face)
+            return;
+        pen.scale = truetype_scale(pen.face, int32_t(pen.height()));
+    }
+    const uint32_t codepoint = Wide ? ch : ch & 255;
+    const auto &g = truetype_glyph(pen.face, pen.scale, codepoint);
+    wr32(metrics, g.w);
+    wr32(metrics + 4, g.h);
+    wr32(metrics + 8, g.x);
+    wr32(metrics + 12, -g.y);
+    wr16(metrics + 16, uint16_t(pen.advance(codepoint)));
+    wr16(metrics + 18, 0);
+    const uint32_t pitch = format == 1 ? ((g.w + 31) / 32) * 4 : (g.w + 3) & ~3u;
+    const uint32_t size = format ? pitch * g.h : 0;
+    if (size && buffer && capacity) {
+        if (capacity < size || !gm_valid(buffer, size))
+            return;
+        memset(g_mem + buffer, 0, size);
+        for (int y = 0; y < g.h; ++y) {
+            uint8_t *row = g_mem + buffer + y * pitch;
+            for (int x = 0; x < g.w; ++x) {
+                const uint32_t cov = g.coverage[size_t(y) * g.w + x];
+                if (format == 1) {
+                    if (cov >= 128)
+                        row[x / 8] |= uint8_t(0x80 >> (x & 7));
+                } else {
+                    const uint32_t levels = 1u << ((format - 3) * 2);
+                    row[x] = uint8_t((cov * levels + 127) / 255);
+                }
+            }
+        }
+    }
+    set_eax(c, size);
+}
 template <bool Wide> void get_metrics(X86 *c) {
     auto *dc = dc_of(arg(c, 0));
     uint32_t out = arg(c, 1);
@@ -621,6 +669,8 @@ void register_text() {
                                        G("GetTextExtentPoint32A", 4, extent<false>),
                                        G("GetTextExtentPointA", 4, extent<false>),
                                        G("GetTextExtentPointW", 4, extent<true>),
+                                       G("GetGlyphOutlineW", 7, glyph_outline<true>),
+                                       G("GetGlyphOutlineA", 7, glyph_outline<false>),
                                        G("GetTextMetricsW", 2, get_metrics<true>),
                                        G("GetTextMetricsA", 2, get_metrics<false>),
                                        G("GetOutlineTextMetricsA", 3, outline_text_metrics),

@@ -40,7 +40,11 @@ impl IsaLowering for Lowering<'_> {
     ) -> rk_core::Result<Lowered> {
         let regs = cx.regs();
         let mnem = insn.mnemonic.to_ascii_uppercase();
-        if mnem == "WAIT" || mnem == "NOP" || mnem == "PAUSE" {
+        if matches!(
+            mnem.as_str(),
+            "WAIT" | "NOP" | "PAUSE" | "PREFETCHT0" | "PREFETCHT1" | "PREFETCHT2"
+                | "PREFETCHNTA" | "PREFETCHW" | "PREFETCHWT1"
+        ) {
             return Ok(plain(Vec::new()));
         }
         if matches!(mnem.as_str(), "PUSHFD" | "POPFD" | "PUSHF" | "POPF") {

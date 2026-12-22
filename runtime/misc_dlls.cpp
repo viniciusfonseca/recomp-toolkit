@@ -56,10 +56,14 @@ void s_StrCmpW(X86 *c) {
         }
     }
 }
-void s_StrCmpNIW(X86 *c) {
-    uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2);
+void compare_wide(X86 *c, uint32_t n, bool insensitive) {
+    uint32_t a = arg(c, 0), b = arg(c, 1);
     for (uint32_t i = 0; i < n; ++i) {
-        uint16_t ca = lower_unit(wide_unit(a, i)), cb = lower_unit(wide_unit(b, i));
+        uint16_t ca = wide_unit(a, i), cb = wide_unit(b, i);
+        if (insensitive) {
+            ca = lower_unit(ca);
+            cb = lower_unit(cb);
+        }
         if (ca != cb) {
             set_eax(c, ca < cb ? 0xffffffffu : 1u);
             return;
@@ -68,6 +72,35 @@ void s_StrCmpNIW(X86 *c) {
             break;
     }
     set_eax(c, 0);
+}
+void s_StrCmpNIW(X86 *c) {
+    compare_wide(c, arg(c, 2), true);
+}
+void s_StrCmpNW(X86 *c) {
+    compare_wide(c, arg(c, 2), false);
+}
+void s_StrCmpIW(X86 *c) {
+    compare_wide(c, UINT32_MAX, true);
+}
+void s_StrCmpA(X86 *c) {
+    int result = gm_str(arg(c, 0)).compare(gm_str(arg(c, 1)));
+    set_eax(c, result < 0 ? 0xffffffffu : result > 0);
+}
+void s_PathIsRelativeW(X86 *c) {
+    uint32_t p = arg(c, 0);
+    set_eax(c, !p || !wide_unit(p, 0) || (wide_unit(p, 0) != '\\' && wide_unit(p, 1) != ':'));
+}
+void s_StrCpyW(X86 *c) {
+    uint32_t out = arg(c, 0), src = arg(c, 1), n = 0;
+    while (wide_unit(src, n))
+        ++n;
+    uint32_t bytes = (n + 1) * 2;
+    if (!src || !out || !gm_valid(src, bytes) || !gm_valid(out, bytes)) {
+        set_eax(c, 0);
+        return;
+    }
+    memmove(gm_ptr(out), gm_ptr(src), bytes);
+    set_eax(c, out);
 }
 void s_StrToIntW(X86 *c) {
     uint32_t p = arg(c, 0), i = 0;
@@ -108,13 +141,11 @@ void s_PathFindFileNameW(X86 *c) {
     }
     set_eax(c, name);
 }
-void s_PathIsURLW(X86 *c) {
-    uint32_t p = arg(c, 0), i = 0;
+bool is_url(uint32_t p) {
+    uint32_t i = 0;
     uint16_t ch = wide_unit(p, 0);
-    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) {
-        set_eax(c, 0);
-        return;
-    }
+    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')))
+        return false;
     for (i = 1;; ++i) {
         ch = wide_unit(p, i);
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
@@ -122,7 +153,138 @@ void s_PathIsURLW(X86 *c) {
             continue;
         break;
     }
-    set_eax(c, i >= 2 && ch == ':' ? 1 : 0);
+    return i >= 2 && ch == ':';
+}
+void s_PathIsURLW(X86 *c) {
+    set_eax(c, is_url(arg(c, 0)));
+}
+void url_result(X86 *c, const std::string &s, uint32_t result = 0) {
+    uint32_t out = arg(c, 1), size = arg(c, 2), n = utf16_units(s);
+    if (!size || !gm_valid(size, 4)) {
+        set_eax(c, 0x80070057);
+        return;
+    }
+    if (!out || rd32(size) <= n) {
+        wr32(size, n + 1);
+        set_eax(c, 0x80004003);
+        return;
+    }
+    if (!gm_valid(out, (n + 1) * 2)) {
+        set_eax(c, 0x80070057);
+        return;
+    }
+    gm_put_wstr(out, s, n + 1);
+    wr32(size, n);
+    set_eax(c, result);
+}
+int url_digit(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+std::string decode_url(const std::string &src) {
+    std::string result;
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (src[i] == '%' && i + 2 < src.size()) {
+            int h = url_digit(src[i + 1]), l = url_digit(src[i + 2]);
+            if (h >= 0 && l >= 0 && (h || l)) {
+                result += char(16 * h + l);
+                i += 2;
+                continue;
+            }
+        }
+        result += src[i];
+    }
+    return result;
+}
+void s_PathCreateFromUrlW(X86 *c) {
+    auto url = gm_wstr(arg(c, 0));
+    auto scheme = url.substr(0, 5);
+    for (auto &ch : scheme)
+        if (ch >= 'A' && ch <= 'Z')
+            ch += 'a' - 'A';
+    if (scheme != "file:") {
+        set_eax(c, 0x80070057);
+        return;
+    }
+    auto path = url.substr(5);
+    if (path.rfind("//localhost/", 0) == 0)
+        path.erase(0, 11);
+    if (path.rfind("///", 0) == 0)
+        path.erase(0, 2);
+    if (path.size() > 2 && path[0] == '/' && (path[2] == ':' || path[2] == '|'))
+        path.erase(0, 1);
+    if (path.size() > 1 && path[1] == '|')
+        path[1] = ':';
+    path = decode_url(path);
+    std::replace(path.begin(), path.end(), '/', '\\');
+    url_result(c, path);
+}
+void s_UrlCreateFromPathW(X86 *c) {
+    auto path = gm_wstr(arg(c, 0));
+    if (is_url(arg(c, 0))) {
+        url_result(c, path, 1);
+        return;
+    }
+    std::replace(path.begin(), path.end(), '\\', '/');
+    std::string url = "file:";
+    if (path.size() > 1 && path[1] == ':')
+        url += "///";
+    const char *digits = "0123456789ABCDEF";
+    for (unsigned char ch : path) {
+        if (ch <= 32 || ch >= 127 || ch == '%' || ch == '#' || ch == '?') {
+            url += '%';
+            url += digits[ch >> 4];
+            url += digits[ch & 15];
+        } else
+            url += char(ch);
+    }
+    url_result(c, url);
+}
+void s_UrlIsW(X86 *c) {
+    uint32_t p = arg(c, 0), type = arg(c, 1);
+    std::string text = gm_wstr(p);
+    size_t colon = text.find(':');
+    bool url = is_url(p);
+    std::string scheme = url ? text.substr(0, colon) : "";
+    for (char &ch : scheme)
+        if (ch >= 'A' && ch <= 'Z')
+            ch += 'a' - 'A';
+    bool file = scheme == "file";
+    bool unc = file && text.compare(colon + 1, 2, "//") == 0 && colon + 3 < text.size() &&
+               text[colon + 3] != '/';
+    switch (type) {
+    case 0:
+        set_eax(c, url);
+        return;
+    case 1:
+        set_eax(c, url && !file && text.compare(colon + 1, 1, "/") != 0);
+        return;
+    case 2:
+        set_eax(c, scheme == "mailto" || scheme == "javascript" || scheme == "vbscript");
+        return;
+    case 3:
+        set_eax(c, file);
+        return;
+    case 4:
+        set_eax(c, scheme == "http" || scheme == "https" || scheme == "ftp");
+        return;
+    case 5:
+        set_eax(c, url && !text.empty() && text.back() == '/');
+        return;
+    case 6:
+        set_eax(c, url && text.find('?') != std::string::npos);
+        return;
+    case 7:
+        set_eax(c, unc);
+        return;
+    default:
+        imports_decline(c, "UrlIsW", 0);
+    }
 }
 // DSETUP.dll is the shipped DirectSetup shim; runblack.exe imports only
 // DirectXSetupGetVersion by ordinal and refuses to start below 0x00040007
@@ -418,18 +580,24 @@ const ImportShim shims[] = {
     {"SHELL32.dll", "SHAppBarMessage", 2, zero},
     {"SHELL32.dll", "ShellExecuteW", 6, zero},
     {"SHLWAPI.dll", "StrCmpW", 2, s_StrCmpW},
+    {"SHLWAPI.dll", "StrCmpIW", 2, s_StrCmpIW},
+    {"SHLWAPI.dll", "StrCmpNW", 3, s_StrCmpNW},
+    {"SHLWAPI.dll", "StrCpyW", 2, s_StrCpyW},
+    {"SHLWAPI.dll", "PathIsRelativeW", 1, s_PathIsRelativeW},
+    {"KERNEL32.dll", "lstrcmpiW", 2, s_StrCmpIW},
+    {"KERNEL32.dll", "lstrcmpA", 2, s_StrCmpA},
     {"SHLWAPI.dll", "StrCmpNIW", 3, s_StrCmpNIW},
     {"SHLWAPI.dll", "StrToIntW", 1, s_StrToIntW},
     {"SHLWAPI.dll", "PathFindExtensionW", 1, s_PathFindExtensionW},
     {"SHLWAPI.dll", "PathFindFileNameW", 1, s_PathFindFileNameW},
     {"SHLWAPI.dll", "PathIsURLW", 1, s_PathIsURLW},
     {"SHLWAPI.dll", "UrlCanonicalizeW", 4, imports_unsupported},
-    {"SHLWAPI.dll", "UrlCreateFromPathW", 4, imports_unsupported},
-    {"SHLWAPI.dll", "PathCreateFromUrlW", 4, imports_unsupported},
+    {"SHLWAPI.dll", "UrlCreateFromPathW", 4, s_UrlCreateFromPathW},
+    {"SHLWAPI.dll", "PathCreateFromUrlW", 4, s_PathCreateFromUrlW},
     {"SHLWAPI.dll", "PathSearchAndQualifyW", 3, imports_unsupported},
     {"SHLWAPI.dll", "UrlUnescapeW", 4, imports_unsupported},
     {"SHLWAPI.dll", "UrlGetLocationW", 1, imports_unsupported},
-    {"SHLWAPI.dll", "UrlIsW", 2, imports_unsupported},
+    {"SHLWAPI.dll", "UrlIsW", 2, s_UrlIsW},
     {"URLMON.dll", "URLDownloadToFileW", 5, url_download_to_file},
     // Symbol APIs have known ABIs but remain unsupported.
     {"DBGHELP.dll", "SymGetOptions", 0, imports_unsupported},

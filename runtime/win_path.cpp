@@ -60,6 +60,10 @@ void win_path_set_current(const std::string &path) {
 VfsPath win_path_components(const std::string &guest_path) {
     ensure_initialized();
     std::string p = guest_path;
+    const size_t prefix = p.rfind("\\\\?\\", 0) == 0 ? 4 : p.rfind("\\\\", 0) == 0 ? 2 : 0;
+    if (prefix && p.size() >= prefix + 3 && std::isalpha(static_cast<unsigned char>(p[prefix])) &&
+        p[prefix + 1] == ':' && (p[prefix + 2] == '\\' || p[prefix + 2] == '/'))
+        p.erase(0, prefix);
     bool absolute = false;
     if (p.size() >= 2 && p[1] == ':') {
         p = p.substr(2);

@@ -8,6 +8,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <vector>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
@@ -20,6 +22,7 @@
 #include <sys/stat.h>
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#include <sys/ucontext.h>
 #if TARGET_OS_OSX
 #include <libproc.h>
 #endif
@@ -689,6 +692,38 @@ int os_fd_fsync(int fd) {
 int os_fd_truncate(int fd, int64_t length) {
     return ftruncate(fd, (off_t)length);
 }
+int os_user_is_admin() {
+    if (geteuid() == 0)
+        return true;
+    struct group group_info, *result = nullptr;
+    char buf[16384];
+    if (getgrnam_r("admin", &group_info, buf, sizeof buf, &result) || !result)
+        return false;
+    if (result->gr_gid == getegid())
+        return true;
+    int n = getgroups(0, nullptr);
+    if (n <= 0)
+        return false;
+    std::vector<gid_t> ids(n);
+    n = getgroups(n, ids.data());
+    for (int i = 0; i < n; ++i)
+        if (ids[i] == result->gr_gid)
+            return true;
+    return false;
+}
+int os_fd_birthtime(int fd, int64_t *seconds) {
+#if defined(__APPLE__)
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+        return -1;
+    *seconds = st.st_birthtimespec.tv_sec;
+    return 0;
+#else
+    (void)fd;
+    (void)seconds;
+    return -1;
+#endif
+}
 int os_fd_stat(int fd, OsStat *out) {
     struct stat st;
     if (fstat(fd, &st) != 0)
@@ -722,7 +757,25 @@ static volatile uint64_t g_fault_addr = 0;
 uint64_t os_fault_address(void) {
     return g_fault_addr;
 }
-static void fault_trampoline(int sig, siginfo_t *info, void *) {
+static void fault_trampoline(int sig, siginfo_t *info, void *context) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (context && (sig == SIGSEGV || sig == SIGBUS)) {
+        auto &regs = static_cast<ucontext_t *>(context)->uc_mcontext->__ss;
+        const uint64_t values[] = {(uintptr_t)&os_fault_address, regs.__pc, regs.__lr, regs.__sp};
+        char line[] = "[host] anchor pc lr sp ";
+        os_write_stderr_raw(line, sizeof line - 1);
+        for (auto value : values) {
+            char hex[17];
+            for (int k = 0; k < 16; k++)
+                hex[k] = "0123456789abcdef"[(value >> ((15 - k) * 4)) & 15];
+            hex[16] = ' ';
+            os_write_stderr_raw(hex, sizeof hex);
+        }
+        os_write_stderr_raw("\n", 1);
+    }
+#else
+    (void)context;
+#endif
     g_fault_addr =
         (sig == SIGSEGV || sig == SIGBUS) && info ? (uint64_t)(uintptr_t)info->si_addr : 0;
     const char *what = sig == SIGSEGV   ? "SIGSEGV"

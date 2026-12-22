@@ -154,6 +154,9 @@ def render_cmake(cfg):
     lines.append("set(RECOMP_AUX_MODULES %s)" % ";".join(m["key"] for m in cfg["aux_modules"]))
     lines.append("set(RECOMP_STORE_HOOKS %d)" % int(game["store_hooks"]))
     lines.append("set(RECOMP_CALL_HOOKS %d)" % int(game["call_hooks"]))
+    for key in ("desktop_profile", "desktop_args"):
+        if game.get(key):
+            lines.append("set(RECOMP_%s %s)" % (key.upper(), c_string(game[key])))
     lines.append("set(RECOMP_AUDIO_MIDI %d)" % int(cfg["audio"]["midi"]))
     # The generated sources include this header before they define FN_<addr>,
     # which is how a game replaces one translated function with a native one.

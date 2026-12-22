@@ -128,6 +128,7 @@ uint32_t imports_trampoline_for(const char *dll, const char *name);
 // Like imports_trampoline_for but allocates on demand when the name is one of
 // the registered shims. Backs GetProcAddress.
 uint32_t imports_resolve(const char *dll, const char *name);
+uint32_t imports_module_image(const char *dll);
 // Whether at least one shim is registered for this DLL (case-insensitive).
 // Backs LoadLibrary; unimplemented IAT trampolines alone do not serve a DLL.
 bool imports_serves_module(const char *dll);

@@ -155,6 +155,14 @@ RecompEntryFn recomp_icall_resolve(uint32_t target) {
 }
 
 void recomp_icall_miss(X86 *c, uint32_t target, uint32_t site) {
+    // MSVC's _except_handler3 calls the landing block across modules. It
+    // restores the saved ESP from the establishing frame instead of returning.
+    const uint32_t pending = recomp_seh_pending_target();
+    if (RECOMP_UNLIKELY(pending && c->r[R_EBP] == pending + 16 && gm_valid(target, 3) &&
+                        rd16(target) == 0x658b && rd8(target + 2) == 0xe8)) {
+        recomp_seh_intercept(c, target);
+        return;
+    }
 #ifndef RECOMP_CHECK_CALL_FACTS
     if (!recomp_observe_on && target - GUEST_SHIM_BASE >= GUEST_SHIM_END - GUEST_SHIM_BASE)
         if (RecompEntryFn fn = recomp_icall_resolve(target)) {
@@ -324,7 +332,22 @@ void recomp_unexpected_return(X86 *c, uint32_t site, uint32_t expected, uint32_t
     abort();
 }
 
+static bool run_untranslated_entry(X86 *c, uint32_t target) {
+    const LoaderModule *m = loader_module_containing(target);
+    if (!m)
+        return false;
+    for (const auto &s : m->sections) {
+        if ((s.characteristics & 0x20000000u) && target >= s.va && target - s.va < s.vsize) {
+            LOGV("Re-decoding guest entry %08x in %s", target, m->name.c_str());
+            return interp_call(c, target) == 1;
+        }
+    }
+    return false;
+}
+
 void recomp_region_missing(X86 *c, uint32_t target) {
+    if (run_untranslated_entry(c, target))
+        return;
     LOGW("recomp_region_missing: %08x is not an instruction of its decoded region (from=%08x)",
          target, c->eip);
     fflush(stdout);
@@ -528,10 +551,9 @@ void recomp_x87_contract_violation(X86 *c, uint32_t addr, uint16_t mask, uint16_
     abort();
 }
 
-// An instruction the translation left as a trap: one the translator could not
-// model, or a branch it could not resolve. Continuing would run guessed code,
-// so this is fatal.
 void recomp_unmodelled(X86 *c, uint32_t addr) {
+    if (run_untranslated_entry(c, addr))
+        return;
     LOGW("untranslated instruction at %08x (ESP=%08x, return=%08x): the translation left a trap "
          "here",
          addr, c->r[R_ESP], rd32(c->r[R_ESP]));

@@ -422,6 +422,15 @@ void fault_handler(const char *name) {
         sig_write_hex8(c->r[i]);
     }
     sig_write("\n");
+    const uint32_t sp = c->r[R_ESP];
+    if (sp >= STACK_LIMIT && sp <= STACK_TOP - 48 && !(sp & 3u)) {
+        sig_write("[host] stack");
+        for (unsigned i = 0; i < 12; ++i) {
+            sig_write(" ");
+            sig_write_hex8(rd32(sp + 4 * i));
+        }
+        sig_write("\n");
+    }
     const uint64_t fault = os_fault_address();
     if (fault) {
         const uint64_t base = (uint64_t)(uintptr_t)g_mem;
@@ -431,7 +440,7 @@ void fault_handler(const char *name) {
         if (fault >= base && fault < base + (1ull << 32)) {
             sig_write(" = guest address ");
             sig_write_hex8((uint32_t)(fault - base));
-            sig_write(fault - base >= (256u << 20) ? " (beyond the 256 MB arena)" : "");
+            sig_write(fault - base >= GUEST_SIZE ? " (beyond the guest arena)" : "");
         } else {
             sig_write(" (outside the guest arena)");
         }

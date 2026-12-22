@@ -40,6 +40,8 @@ bool identifier(uint32_t p, ResourceName &out, std::string *why, bool wide = tru
 
 namespace {
 bool resource_image(uint32_t module, uint32_t &base, uint32_t &size, std::string *why) {
+    if ((module & 1) && loader_datafile(module & ~1u))
+        module &= ~1u;
     if (why)
         why->clear();
     const LoaderModule *owner = module ? loader_module_containing(module) : nullptr;

@@ -3,6 +3,7 @@
 // multimedia timers and mmio file access). MIDI output is forwarded to the host
 // synthesizer; real audio belongs to the audio task.
 #include "imports.h"
+#include "kernel32_internal.h"
 #include "game_config.h"
 #include "layout.h"
 #include "memory.h"
@@ -1289,23 +1290,37 @@ void o_CoTaskMemFree(X86 *c) {
         heap_free(arg(c, 0));
     set_eax(c, 0);
 }
-// StringFromCLSID(rclsid, &lplpsz): the canonical braces-and-dashes form, in
-// guest memory allocated with CoTaskMemAlloc, which heap_alloc backs.
-void o_StringFromCLSID(X86 *c) {
-    uint32_t clsid = arg(c, 0), out = arg(c, 1);
-    if (!clsid || !gm_valid(clsid, 16) || !out || !gm_valid(out, 4)) {
-        set_eax(c, 0x80070057u); // E_INVALIDARG
-        return;
-    }
+void format_guid(uint32_t clsid, char (&text)[40]) {
     const uint8_t *g = gm_ptr(clsid);
     uint32_t d1;
     uint16_t d2, d3;
     memcpy(&d1, g, 4);
     memcpy(&d2, g + 4, 2);
     memcpy(&d3, g + 6, 2);
-    char text[40];
     snprintf(text, sizeof text, "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", d1, d2, d3,
              g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+}
+
+void o_StringFromGUID2(X86 *c) {
+    uint32_t clsid = arg(c, 0), out = arg(c, 1);
+    if (!clsid || !gm_valid(clsid, 16) || !out || int32_t(arg(c, 2)) < 39 || !gm_valid(out, 78)) {
+        set_eax(c, 0);
+        return;
+    }
+    char text[40];
+    format_guid(clsid, text);
+    gm_put_wstr(out, text, 39);
+    set_eax(c, 39);
+}
+
+void o_StringFromCLSID(X86 *c) {
+    uint32_t clsid = arg(c, 0), out = arg(c, 1);
+    if (!clsid || !gm_valid(clsid, 16) || !out || !gm_valid(out, 4)) {
+        set_eax(c, 0x80070057u); // E_INVALIDARG
+        return;
+    }
+    char text[40];
+    format_guid(clsid, text);
     uint32_t units = (uint32_t)strlen(text);
     uint32_t buf = heap_alloc((units + 1) * 2, true);
     if (!buf) {
@@ -1903,7 +1918,7 @@ uint32_t mmio_read_at(MmioFile &f, uint32_t offset, void *dst, uint32_t n) {
     return (uint32_t)fread(dst, 1, n, f.fp);
 }
 
-void m_mmioOpenA(X86 *c) {
+template <bool Wide> void m_mmioOpen(X86 *c) {
     uint32_t name_ptr = arg(c, 0);
     uint32_t pinfo = arg(c, 1), flags = arg(c, 2);
     bool write = (flags & 0x00000001) != 0;     // MMIO_WRITE
@@ -1938,12 +1953,12 @@ void m_mmioOpenA(X86 *c) {
         return;
     }
 
-    std::string name = gm_str(name_ptr, 260);
+    std::string name = Wide ? gm_wstr(name_ptr, 260) : gm_str(name_ptr, 260);
     std::string host = win32_host_path(name, write || readwrite || create);
     if (recomp_env("TRACE_FILES"))
         LOGW("file: mmioOpen \"%s\" -> \"%s\"", name.c_str(), host.c_str());
     if (host.empty()) {
-        LOGV("mmioOpenA(%s): not found", name.c_str());
+        LOGV("mmioOpen(%s): not found", name.c_str());
         if (pinfo && gm_valid(pinfo, MMIOINFO_SIZE))
             wr32(pinfo + MMIOINFO_OFF_wErrorRet, MMIOERR_FILENOTFOUND);
         set_eax(c, 0);
@@ -1955,7 +1970,7 @@ void m_mmioOpenA(X86 *c) {
                                    : "rb";
     FILE *fp = fopen(host.c_str(), mode);
     if (!fp) {
-        LOGV("mmioOpenA(%s, mode %s): open failed", name.c_str(), mode);
+        LOGV("mmioOpen(%s, mode %s): open failed", name.c_str(), mode);
         if (pinfo && gm_valid(pinfo, MMIOINFO_SIZE))
             wr32(pinfo + MMIOINFO_OFF_wErrorRet, MMIOERR_CANNOTOPEN);
         set_eax(c, 0);
@@ -3007,7 +3022,19 @@ static void a_FreeSid(X86 *c) {
     set_eax(c, 0);
 }
 
-// The runtime has no Windows token; report a valid token that is not a member.
+static uint32_t sid_size(uint32_t sid) {
+    if (!sid || !gm_valid(sid, 8) || rd8(sid) != 1 || rd8(sid + 1) > 15)
+        return 0;
+    uint32_t n = 8 + rd8(sid + 1) * 4;
+    return gm_valid(sid, n) ? n : 0;
+}
+
+static bool sid_member(uint32_t sid) {
+    if (sid_size(sid) != 16 || rd32(sid + 2) != 0 || rd16(sid + 6) != 0x0500 || rd32(sid + 8) != 32)
+        return false;
+    return rd32(sid + 12) == 544 && os_user_is_admin();
+}
+
 static void a_CheckTokenMembership(X86 *c) {
     uint32_t sid = arg(c, 1), out = arg(c, 2);
     set_eax(c, 0);
@@ -3015,7 +3042,162 @@ static void a_CheckTokenMembership(X86 *c) {
         set_last_error(87);
         return;
     }
-    wr32(out, 0);
+    if (arg(c, 0) && !kernel32_is_query_token(arg(c, 0))) {
+        set_last_error(6);
+        return;
+    }
+    wr32(out, sid_member(sid));
+    set_eax(c, 1);
+}
+
+static void a_OpenThreadToken(X86 *c) {
+    set_last_error(arg(c, 0) == 0xfffffffeu ? 1008 : 6);
+    set_eax(c, 0);
+}
+
+static void a_OpenProcessToken(X86 *c) {
+    set_eax(c, 0);
+    uint32_t out = arg(c, 2);
+    if (arg(c, 0) != 0xffffffffu)
+        set_last_error(6);
+    else if (arg(c, 1) != 8)
+        set_last_error(5);
+    else if (!out || !gm_valid(out, 4))
+        set_last_error(87);
+    else {
+        wr32(out, kernel32_query_token());
+        set_eax(c, 1);
+    }
+}
+
+static void a_SetFileSecurityW(X86 *c) {
+    imports_decline(c, "SetFileSecurityW", 0);
+    set_last_error(50);
+}
+
+static void a_GetLengthSid(X86 *c) {
+    set_eax(c, sid_size(arg(c, 0)));
+}
+
+static void a_InitializeSecurityDescriptor(X86 *c) {
+    uint32_t sd = arg(c, 0);
+    bool valid = sd && gm_valid(sd, 20) && arg(c, 1) == 1;
+    if (valid) {
+        memset(gm_ptr(sd), 0, 20);
+        wr8(sd, 1);
+    } else
+        set_last_error(87);
+    set_eax(c, valid);
+}
+
+static uint32_t acl_used(uint32_t acl) {
+    if (!acl || !gm_valid(acl, 8) || rd8(acl) != 2)
+        return 0;
+    uint32_t length = rd16(acl + 2), pos = 8;
+    if (length < 8 || !gm_valid(acl, length))
+        return 0;
+    for (uint32_t i = 0; i < rd16(acl + 4); ++i) {
+        if (pos + 16 > length)
+            return 0;
+        uint32_t ace = acl + pos, n = rd16(ace + 2);
+        if (rd8(ace) != 0 || n < 16 || pos + n > length || n != 8 + sid_size(ace + 8))
+            return 0;
+        pos += n;
+    }
+    return pos;
+}
+
+static void a_InitializeAcl(X86 *c) {
+    uint32_t acl = arg(c, 0), n = arg(c, 1);
+    bool valid = acl && n >= 8 && n <= 65535 && gm_valid(acl, n) && arg(c, 2) == 2;
+    if (valid) {
+        wr32(acl, 2 | (n << 16));
+        wr32(acl + 4, 0);
+    } else
+        set_last_error(87);
+    set_eax(c, valid);
+}
+
+static void a_AddAccessAllowedAce(X86 *c) {
+    uint32_t acl = arg(c, 0), pos = acl_used(acl), sid = arg(c, 3), n = sid_size(sid);
+    if (!pos || !n || arg(c, 1) != 2 || pos + 8 + n > rd16(acl + 2)) {
+        set_last_error(87);
+        set_eax(c, 0);
+        return;
+    }
+    uint32_t ace = acl + pos;
+    wr32(ace, (8 + n) << 16);
+    wr32(ace + 4, arg(c, 2));
+    memmove(gm_ptr(ace + 8), gm_ptr(sid), n);
+    wr16(acl + 4, rd16(acl + 4) + 1);
+    set_eax(c, 1);
+}
+
+static bool sd_absolute(uint32_t sd) {
+    return sd && gm_valid(sd, 20) && rd8(sd) == 1 && !(rd16(sd + 2) & 0x8000);
+}
+static void sd_set(X86 *c, uint32_t offset, uint32_t value, uint16_t flags, uint16_t mask,
+                   bool valid) {
+    uint32_t sd = arg(c, 0);
+    if (!sd_absolute(sd) || !valid) {
+        set_last_error(1338);
+        set_eax(c, 0);
+        return;
+    }
+    wr32(sd + offset, value);
+    wr16(sd + 2, (rd16(sd + 2) & ~mask) | flags);
+    set_eax(c, 1);
+}
+static void a_SetSecurityDescriptorOwner(X86 *c) {
+    sd_set(c, 4, arg(c, 1), arg(c, 2) ? 1 : 0, 1, !arg(c, 1) || sid_size(arg(c, 1)));
+}
+static void a_SetSecurityDescriptorGroup(X86 *c) {
+    sd_set(c, 8, arg(c, 1), arg(c, 2) ? 2 : 0, 2, !arg(c, 1) || sid_size(arg(c, 1)));
+}
+static void a_SetSecurityDescriptorDacl(X86 *c) {
+    uint32_t acl = arg(c, 1) ? arg(c, 2) : 0;
+    sd_set(c, 16, acl, (arg(c, 1) ? 4 : 0) | (arg(c, 3) ? 8 : 0), 12, !acl || acl_used(acl));
+}
+static bool sd_valid(uint32_t sd) {
+    return sd_absolute(sd) && (!rd32(sd + 4) || sid_size(rd32(sd + 4))) &&
+           (!rd32(sd + 8) || sid_size(rd32(sd + 8))) && (!rd32(sd + 16) || acl_used(rd32(sd + 16)));
+}
+static void a_IsValidSecurityDescriptor(X86 *c) {
+    set_eax(c, sd_valid(arg(c, 0)));
+}
+static void a_AccessCheck(X86 *c) {
+    uint32_t sd = arg(c, 0), want = arg(c, 2), granted = arg(c, 6), status = arg(c, 7);
+    set_eax(c, 0);
+    if (!kernel32_is_query_token(arg(c, 1)) || !sd_valid(sd) || !granted || !status ||
+        !gm_valid(granted, 4) || !gm_valid(status, 4) || (want & 0xf0000000u)) {
+        set_last_error(87);
+        return;
+    }
+    uint32_t acl = rd32(sd + 16), rights = 0;
+    if (!(rd16(sd + 2) & 4) || !acl)
+        rights = want;
+    else {
+        uint32_t ace = acl + 8;
+        for (uint32_t i = 0; i < rd16(acl + 4); ++i) {
+            if (sid_member(ace + 8))
+                rights |= rd32(ace + 4);
+            ace += rd16(ace + 2);
+        }
+    }
+    bool allowed = (rights & want) == want;
+    wr32(granted, allowed ? want : 0);
+    wr32(status, allowed);
+    if (!allowed)
+        set_last_error(5);
+    set_eax(c, 1);
+}
+
+static void a_ImpersonateSelf(X86 *c) {
+    set_last_error(arg(c, 0) > 3 ? 1346 : 1314);
+    set_eax(c, 0);
+}
+
+static void a_RevertToSelf(X86 *c) {
     set_eax(c, 1);
 }
 
@@ -3082,6 +3264,16 @@ const ImportShim g_misc_shims[] = {
     {"ADVAPI32.dll", "AllocateAndInitializeSid", 11, a_AllocateAndInitializeSid},
     {"ADVAPI32.dll", "FreeSid", 1, a_FreeSid},
     {"ADVAPI32.dll", "CheckTokenMembership", 3, a_CheckTokenMembership},
+    {"ADVAPI32.dll", "GetLengthSid", 1, a_GetLengthSid},
+    {"ADVAPI32.dll", "SetFileSecurityW", 3, a_SetFileSecurityW},
+    {"ADVAPI32.dll", "InitializeSecurityDescriptor", 2, a_InitializeSecurityDescriptor},
+    {"ADVAPI32.dll", "InitializeAcl", 3, a_InitializeAcl},
+    {"ADVAPI32.dll", "AddAccessAllowedAce", 4, a_AddAccessAllowedAce},
+    {"ADVAPI32.dll", "SetSecurityDescriptorOwner", 3, a_SetSecurityDescriptorOwner},
+    {"ADVAPI32.dll", "SetSecurityDescriptorGroup", 3, a_SetSecurityDescriptorGroup},
+    {"ADVAPI32.dll", "SetSecurityDescriptorDacl", 4, a_SetSecurityDescriptorDacl},
+    {"ADVAPI32.dll", "IsValidSecurityDescriptor", 1, a_IsValidSecurityDescriptor},
+    {"ADVAPI32.dll", "AccessCheck", 8, a_AccessCheck},
     {"ADVAPI32.dll", "CryptAcquireContextA", 5, a_CryptAcquireContextA},
     {"ADVAPI32.dll", "CryptGenRandom", 3, a_CryptGenRandom},
     {"ADVAPI32.dll", "CryptReleaseContext", 2, a_CryptReleaseContext},
@@ -3108,8 +3300,10 @@ const ImportShim g_misc_shims[] = {
     {"ADVAPI32.dll", "RegDeleteValueW", 2, a_RegDeleteValueW},
     {"ADVAPI32.dll", "RegFlushKey", 1, a_RegFlushKey},
     // Thread tokens have no runtime equivalent; fail with the import named.
-    {"ADVAPI32.dll", "OpenThreadToken", 4, imports_unsupported},
-    {"ADVAPI32.dll", "RevertToSelf", 0, imports_unsupported},
+    {"ADVAPI32.dll", "OpenThreadToken", 4, a_OpenThreadToken},
+    {"ADVAPI32.dll", "OpenProcessToken", 3, a_OpenProcessToken},
+    {"ADVAPI32.dll", "ImpersonateSelf", 1, a_ImpersonateSelf},
+    {"ADVAPI32.dll", "RevertToSelf", 0, a_RevertToSelf},
     {"ADVAPI32.dll", "SetThreadToken", 2, imports_unsupported},
     {"ADVAPI32.dll", "RegConnectRegistryW", 3, a_RegDenied},
     {"ADVAPI32.dll", "RegLoadKeyW", 3, a_RegDenied},
@@ -3125,6 +3319,8 @@ const ImportShim g_misc_shims[] = {
     // ole32
     {"ole32.dll", "CoInitialize", 1, o_CoInitialize},
     {"ole32.dll", "CoCreateGuid", 1, o_CoCreateGuid},
+    {"RPCRT4.dll", "UuidCreate", 1, o_CoCreateGuid},
+    {"ole32.dll", "StringFromGUID2", 3, o_StringFromGUID2},
     {"ole32.dll", "OleInitialize", 1, o_CoInitialize},
     {"ole32.dll", "OleUninitialize", 0, o_CoUninitialize},
     {"ole32.dll", "CoInitializeEx", 2, o_CoInitialize},
@@ -3142,6 +3338,11 @@ const ImportShim g_misc_shims[] = {
     // IMM32
     {"IMM32.dll", "ImmIsUIMessageA", 4, i_ImmIsUIMessageA},
     {"IMM32.dll", "ImmGetContext", 1, i_ImmGetContext},
+    {"IMM32.dll", "ImmGetDefaultIMEWnd", 1, i_ImmGetContext},
+    {"IMM32.dll", "ImmIsIME", 1, i_ImmGetOpenStatus},
+    {"IMM32.dll", "ImmGetIMEFileNameA", 3, i_ImmGetDescriptionA},
+    {"IMM32.dll", "ImmGetCompositionStringW", 4, i_ImmGetCompositionStringA},
+    {"IMM32.dll", "ImmGetCandidateListW", 4, i_ImmGetCandidateListA},
     {"IMM32.dll", "ImmReleaseContext", 2, i_ImmReleaseContext},
     {"IMM32.dll", "ImmGetOpenStatus", 1, i_ImmGetOpenStatus},
     {"IMM32.dll", "ImmSetOpenStatus", 2, i_ImmSetOpenStatus},
@@ -3232,7 +3433,8 @@ const ImportShim g_misc_shims[] = {
     {"WINMM.dll", "timeKillEvent", 1, m_timeKillEvent},
     {"WINMM.dll", "timeBeginPeriod", 1, m_timeBeginPeriod},
     {"WINMM.dll", "timeEndPeriod", 1, m_timeEndPeriod},
-    {"WINMM.dll", "mmioOpenA", 3, m_mmioOpenA},
+    {"WINMM.dll", "mmioOpenA", 3, m_mmioOpen<false>},
+    {"WINMM.dll", "mmioOpenW", 3, m_mmioOpen<true>},
     {"WINMM.dll", "mmioGetInfo", 3, m_mmioGetInfo},
     {"WINMM.dll", "mmioSetInfo", 3, m_mmioSetInfo},
     {"WINMM.dll", "mmioAdvance", 3, m_mmioAdvance},

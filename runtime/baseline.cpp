@@ -612,13 +612,15 @@ extern "C" int baseline_call(X86 *c, uint32_t target) {
     announce();
     Routine routine(c, state);
     uint32_t pc = target;
+    bool first_block = true;
     try {
         for (;;) {
-            if (!routine.checked(pc) && translated_entry(pc)) {
+            if (!first_block && !routine.checked(pc) && translated_entry(pc)) {
                 c->eip = pc;
                 recomp_jump(c, pc);
                 return 1;
             }
+            first_block = false;
             c->eip = pc;
             recomp_execution_checkpoint(c);
             progress(state);

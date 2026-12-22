@@ -668,6 +668,20 @@ int os_fd_fsync(int fd) {
 int os_fd_truncate(int fd, int64_t length) {
     return _chsize_s(fd, length) == 0 ? 0 : -1;
 }
+int os_user_is_admin() {
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof sid;
+    BOOL member = FALSE;
+    return CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &size) &&
+           CheckTokenMembership(nullptr, sid, &member) && member;
+}
+int os_fd_birthtime(int fd, int64_t *seconds) {
+    FILETIME created;
+    if (!GetFileTime((HANDLE)_get_osfhandle(fd), &created, nullptr, nullptr))
+        return -1;
+    *seconds = filetime_seconds(created);
+    return 0;
+}
 int os_fd_stat(int fd, OsStat *out) {
     struct _stat64 st;
     if (_fstat64(fd, &st) != 0)

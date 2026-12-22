@@ -160,13 +160,15 @@ impl Declaration {
                 "multi-stream fixed-function declarations are not supported",
             ));
         }
-        for fvf in [0x42, 0x142, 0x242, 0x112, 0x152] {
+        for fvf in [0x42, 0x142, 0x242, 0x112, 0x152, 0x212, 0x2d2] {
             let layout = FvfLayout::decode(fvf)?;
             let expected: Vec<_> = match fvf {
                 0x42 => vec![(0, 2), (5, 4)],
                 0x142 => vec![(0, 2), (5, 4), (7, 1)],
                 0x242 => vec![(0, 2), (5, 4), (7, 1), (8, 1)],
                 0x112 => vec![(0, 2), (3, 2), (7, 1)],
+                0x212 => vec![(0, 2), (3, 2), (7, 1), (8, 1)],
+                0x2d2 => vec![(0, 2), (3, 2), (5, 4), (6, 4), (7, 1), (8, 1)],
                 _ => vec![(0, 2), (3, 2), (5, 4), (7, 1)],
             };
             if self.fields == expected
@@ -602,15 +604,20 @@ pub fn compose(vs: Option<(&Declaration, &Program)>, ps: Option<&Program>, lit: 
     } else {
         TEXTURED_WGSL.into()
     };
-    s += "\nstruct ProgramUniform { vc: array<vec4<f32>,96>, pc: array<vec4<f32>,8>, bump: array<vec4<f32>,4>, lum: array<vec4<f32>,4>, lod: array<vec4<f32>,4>, };\n@group(0) @binding(4) var<uniform> program: ProgramUniform;\n@group(1) @binding(4) var stage2_tex: texture_2d<f32>;\n@group(1) @binding(5) var stage2_sampler: sampler;\n@group(1) @binding(6) var stage3_tex: texture_2d<f32>;\n@group(1) @binding(7) var stage3_sampler: sampler;\n";
-    s=s.replace("    out.specular = vec3<f32>(\n", "    out.specular_alpha = f32((in.specular >> 24u) & 255u) / 255.0;\n    out.specular = vec3<f32>(\n");
-    let out = "    @location(7) uv2: vec2<f32>,\n    @location(8) uv3: vec2<f32>,\n    @location(9) specular_alpha: f32,\n";
+    s += "\nstruct ProgramUniform { vc: array<vec4<f32>,96>, pc: array<vec4<f32>,8>, bump: array<vec4<f32>,4>, lum: array<vec4<f32>,4>, lod: array<vec4<f32>,4>, };\n@group(0) @binding(4) var<uniform> program: ProgramUniform;\n";
+    let out = "    @location(7) uv2: vec2<f32>,\n    @location(8) uv3: vec2<f32>,\n";
     s = s.replace(
         "    @location(6) cam_pos: vec4<f32>,",
         &format!("    @location(6) cam_pos: vec4<f32>,\n{out}"),
     );
     if vs.is_some() {
         s = s.replace("@interpolate(linear) ", "");
+        for stage in 2..4 {
+            s = s.replace(
+                &format!("in.uv0, in.uv1, in.cam_pos, stage{stage}_tex"),
+                &format!("in.uv2, in.uv3, in.cam_pos, stage{stage}_tex"),
+            );
+        }
     }
     if let Some((decl, p)) = vs {
         let (input, mut loads) = decl.inputs();

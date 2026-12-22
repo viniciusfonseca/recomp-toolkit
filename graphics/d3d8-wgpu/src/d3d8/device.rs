@@ -1,6 +1,7 @@
 //! Bounded D3D8 host device: full clear, unlit triangle lists, and present.
 //! This is an isolated probe implementation, with no COM or guest addresses.
 use super::{
+    enums::D3DTEXTUREOP,
     fixed_function::{
         AlphaTestUniform, FogUniform, FvfLayout, StagesUniform, TEXTURED_WGSL, TransformUniform,
         UNLIT_WGSL, gpu_lit_layout, gpu_lit_shader_source, gpu_lit_source, lit_layout,
@@ -971,18 +972,18 @@ const DRAW_UB_TRANSFORM: u64 = 0;
 const DRAW_UB_FOG: u64 = 256;
 const DRAW_UB_ALPHA_TEST: u64 = 512;
 const DRAW_UB_STAGES: u64 = 768;
-const DRAW_UB_PROGRAM: u64 = 1024;
+const DRAW_UB_PROGRAM: u64 = 1280;
 // Fixed-function lighting reuses the otherwise unused program bank. Only a
 // GPU-lit draw with a pixel shader needs both immutable banks simultaneously.
 const DRAW_UB_LIGHTING: u64 = DRAW_UB_PROGRAM;
-const DRAW_VERTEX_OFFSET: u64 = 3072;
+const DRAW_VERTEX_OFFSET: u64 = DRAW_UB_PROGRAM + 2048;
 const DRAW_UB_LIGHTING_EXTENDED: u64 = DRAW_VERTEX_OFFSET;
-const DRAW_EXTENDED_VERTEX_OFFSET: u64 = 4096;
+const DRAW_EXTENDED_VERTEX_OFFSET: u64 = DRAW_VERTEX_OFFSET + 1024;
 const _: () = {
     assert!(std::mem::size_of::<TransformUniform>() <= 256);
     assert!(std::mem::size_of::<FogUniform>() <= 256);
     assert!(std::mem::size_of::<AlphaTestUniform>() <= 256);
-    assert!(std::mem::size_of::<StagesUniform>() <= 256);
+    assert!(std::mem::size_of::<StagesUniform>() <= 512);
     assert!(std::mem::size_of::<LightingUniform>() <= 1024);
 };
 
@@ -1670,6 +1671,10 @@ impl Device {
         Ok(())
     }
 
+    pub fn discard_texture_uploads(&mut self) {
+        self.texture_cache.clear();
+    }
+
     /// Drop every resident level of a guest texture. Called from the kit when
     /// the texture's refcount reaches zero, so GPU textures do not outlive the
     /// guest object. The identity is never reused, so no stale entry can be
@@ -2026,10 +2031,6 @@ impl Device {
                 "vertex range exceeds buffer",
             ));
         }
-        // Resolve both implemented stages. A stage with no explicit op and no
-        // bound texture stays inactive and passes CURRENT through, preserving
-        // the established untextured path. Stage >= 2 that is active fails by
-        // name inside the resolver and is recorded by the survey.
         let inactive_sampler = DeviceState::inactive_texture_stage()?;
         let mut stages = [inactive_sampler; 4];
         for stage in 0..4 {
@@ -2039,24 +2040,25 @@ impl Device {
                 } else {
                     inactive_sampler
                 }
-            } else if stage < 2 && vs.is_some() {
+            } else if vs.is_some() {
                 survey_or_skip!(self.state.resolve_shader_fixed_pixel_stage(
                     stage as u32,
                     self.stage_textures[stage].is_some()
                 ))
-            } else if stage < 2 {
+            } else {
                 survey_or_skip!(
                     self.state
                         .resolve_texture_stage(stage as u32, self.stage_textures[stage].is_some())
                 )
-            } else {
-                inactive_sampler
             };
             stages[stage] = resolved;
+            if ps.is_none()
+                && (!resolved.active || resolved.color_op == D3DTEXTUREOP::Disable.raw())
+            {
+                break;
+            }
         }
-        let stage0 = stages[0];
-        let stage1 = stages[1];
-        let textured = programmable || stage0.active || stage1.active;
+        let textured = programmable || stages.iter().any(|stage| stage.active);
         if let Some(key) = self.targets.current {
             for (stage, resolved) in stages.iter().enumerate() {
                 let active = resolved.active;
@@ -2144,21 +2146,21 @@ impl Device {
         } else {
             self.cull_state()
         };
-        let lighting_uniform = if !self.cpu_lighting && vs.is_none() && matches!(fvf, 0x112 | 0x152)
-        {
-            if self.state.gpu_lighting_positions_supported(
-                vertices.bytes(),
-                start_vertex as usize,
-                count as usize,
-                vertices.stride as usize,
-            ) {
-                survey_or_skip!(self.state.gpu_lighting_uniform())
+        let lighting_uniform =
+            if !self.cpu_lighting && vs.is_none() && matches!(fvf, 0x112 | 0x152 | 0x212 | 0x2d2) {
+                if self.state.gpu_lighting_positions_supported(
+                    vertices.bytes(),
+                    start_vertex as usize,
+                    count as usize,
+                    vertices.stride as usize,
+                ) {
+                    survey_or_skip!(self.state.gpu_lighting_uniform())
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
         let gpu_lighting = lighting_uniform.is_some();
         let extended_lighting = gpu_lighting && ps.is_some();
         let lighting_offset = if extended_lighting {
@@ -2251,11 +2253,7 @@ impl Device {
         let lit_input = if vs.is_some() {
             None
         } else {
-            match fvf {
-                0x0152 => Some(LitInput::XYZ_NORMAL_DIFFUSE_TEX1),
-                0x0112 => Some(LitInput::XYZ_NORMAL_TEX1),
-                _ => None,
-            }
+            LitInput::from_fvf(fvf).ok()
         };
         let mut lit_scratch = lit_input
             .filter(|_| !gpu_lighting)
@@ -2279,7 +2277,7 @@ impl Device {
         let upload_layout = if gpu_lighting {
             gpu_lit_layout(fvf)
         } else if lit_bytes.is_some() {
-            lit_layout()
+            lit_layout(fvf)
         } else {
             layout.clone()
         };
@@ -2360,9 +2358,9 @@ impl Device {
         uniform.rhw[1] = u32::from(self.state.specular_enable());
         let stages_uniform = textured.then(|| {
             if layout.pre_transformed {
-                StagesUniform::for_pre_transformed(&stage0, &stage1, layout.texcoord_sets)
+                StagesUniform::for_pre_transformed(&stages, layout.texcoord_sets)
             } else {
-                StagesUniform::for_fvf(&stage0, &stage1, layout.texcoord_sets)
+                StagesUniform::for_fvf(&stages, layout.texcoord_sets)
             }
         });
         // Pack only the requested interval: uploading 0..count repeats the
@@ -2821,7 +2819,7 @@ impl Device {
             // Pack only referenced sources: GPU lighting consumes their raw
             // attributes, CPU fallback evaluates each source once. Sparse gaps
             // are never evaluated; queued snapshots own all required bytes.
-            if matches!(effective_fvf, 0x0152 | 0x0112) {
+            if matches!(effective_fvf, 0x0152 | 0x0112 | 0x212 | 0x2d2) {
                 let mut packed = std::mem::take(&mut self.index_scratch);
                 let mut remapped = std::mem::take(&mut self.index_rebased);
                 let result = (|| {

@@ -82,6 +82,7 @@ uint32_t g_process_heap = 0;
 // ---------------------------------------------------------------------------
 enum HKind {
     H_NONE,
+    H_QUERY_TOKEN,
     H_FILE,
     H_FIND,
     H_CHANGE,
@@ -234,7 +235,6 @@ std::map<std::string, uint32_t> &modules() {
     static std::map<std::string, uint32_t> m;
     return m;
 }
-uint32_t g_next_module = 0x60000000;
 
 std::string lower(std::string s) {
     for (char &ch : s)
@@ -243,6 +243,14 @@ std::string lower(std::string s) {
 }
 
 } // namespace
+
+uint32_t kernel32_query_token() {
+    return handle_new(H_QUERY_TOKEN);
+}
+
+bool kernel32_is_query_token(uint32_t handle) {
+    return handle_get(handle, H_QUERY_TOKEN) != nullptr;
+}
 
 void win32_set_process_launcher(OsChildProcess *(*launch)(const char *, const char *)) {
     g_process_launcher = launch;
@@ -557,6 +565,15 @@ void k_GlobalFree(X86 *c) {
 void k_GlobalLock(X86 *c) {
     set_eax(c, arg(c, 0));
 }
+void k_GlobalHandle(X86 *c) {
+    uint32_t p = arg(c, 0);
+    if (!p || !heap_owns(p)) {
+        set_last_error(ERROR_INVALID_HANDLE_);
+        set_eax(c, 0);
+        return;
+    }
+    set_eax(c, p);
+}
 void k_GlobalUnlock(X86 *c) {
     set_eax(c, 0);
 }
@@ -564,6 +581,16 @@ void k_GlobalUnlock(X86 *c) {
 // owned by the same allocator as LocalAlloc/LocalFree.
 void k_FormatMessageA(X86 *c) {
     uint32_t flags = arg(c, 0), out = arg(c, 4), cap = arg(c, 5);
+    if (flags == 0x800) {
+        uint32_t module = arg(c, 1) & ~1u;
+        if (!loader_module_containing(module) && !loader_datafile(module)) {
+            LOGV("FormatMessageA: module %08x has no message resources for %08x", module,
+                 arg(c, 2));
+            set_last_error(317);
+            set_eax(c, 0);
+            return;
+        }
+    }
     // Resource tables, source templates, insert expansion and width formatting
     // need their own implementation; keep those gaps explicitly fatal.
     if (!(flags & 0x1000) || (flags & ~0x1300u)) {
@@ -892,13 +919,9 @@ void k_GetFileTime(X86 *c) {
         set_eax(c, 0);
         return;
     }
-    if (arg(c, 1)) {
-        // OsStat has change time, not birth time. Never fabricate creation time.
-        imports_unsupported(c);
-        return;
-    }
-    uint32_t access = arg(c, 2), write = arg(c, 3);
-    if ((access && !gm_valid(access, 8)) || (write && !gm_valid(write, 8))) {
+    uint32_t created = arg(c, 1), access = arg(c, 2), write = arg(c, 3);
+    if ((created && !gm_valid(created, 8)) || (access && !gm_valid(access, 8)) ||
+        (write && !gm_valid(write, 8))) {
         set_last_error(87);
         set_eax(c, 0);
         return;
@@ -908,6 +931,15 @@ void k_GetFileTime(X86 *c) {
         set_last_error(ERROR_INVALID_HANDLE_);
         set_eax(c, 0);
         return;
+    }
+    if (created) {
+        int64_t seconds;
+        if (os_fd_birthtime(o->fd, &seconds) != 0) {
+            set_last_error(50);
+            set_eax(c, 0);
+            return;
+        }
+        put_filetime(created, seconds);
     }
     // DIVERGENCE(original): the portable stat seam retains whole seconds.
     if (access)
@@ -1237,6 +1269,20 @@ void load_library_named(X86 *c, const std::string &module_name) {
             abort();
         }
     } else if (exists && !runtime_serves_module(name)) {
+        if (uint32_t base = loader_map_datafile(host, nullptr)) {
+            const auto &sections = loader_datafile(base)->sections;
+            bool resources = false, data_only = true;
+            for (const auto &section : sections) {
+                resources |= section.name == ".rsrc";
+                data_only &= (section.name == ".rsrc" || section.name == ".reloc") &&
+                             !(section.characteristics & 0x20000020u);
+            }
+            if (resources && data_only) {
+                set_eax(c, base | 1u);
+                return;
+            }
+            loader_unmap_datafile(base);
+        }
         LOGW("LoadLibrary(\"%s\"): existing DLL at %s has no translation or shims; SHA-256 %s",
              module_name.c_str(), host.c_str(), loader_hash_file(host.c_str()).c_str());
         fflush(stderr);
@@ -1268,8 +1314,12 @@ void load_library_named(X86 *c, const std::string &module_name) {
         set_eax(c, 0);
         return;
     }
-    uint32_t h = g_next_module;
-    g_next_module += 0x10000;
+    uint32_t h = imports_module_image(name.c_str());
+    if (!h) {
+        set_last_error(8);
+        set_eax(c, 0);
+        return;
+    }
     modules()[name] = h;
     LOGV("LoadLibrary(\"%s\") -> pseudo module %08x", name.c_str(), h);
     set_eax(c, h);
@@ -1283,13 +1333,12 @@ void k_LoadLibraryW(X86 *c) {
     load_library_named(c, gm_wstr(arg(c, 0)));
 }
 
-void k_LoadLibraryExW(X86 *c) {
+void load_library_ex(X86 *c, const std::string &guest) {
     const uint32_t as_data = 0x2 | 0x20 | 0x40;
     if (!(arg(c, 2) & as_data)) {
-        k_LoadLibraryW(c);
+        load_library_named(c, guest);
         return;
     }
-    std::string guest = gm_wstr(arg(c, 0));
     if (LoaderModule *m = explicit_library_path(guest)
                               ? nullptr
                               : loader_module_named(library_name(guest).c_str()))
@@ -1306,6 +1355,13 @@ void k_LoadLibraryExW(X86 *c) {
         set_last_error(host.empty() ? 2 : 193);
     }
     set_eax(c, base ? base | 1 : 0);
+}
+
+void k_LoadLibraryExW(X86 *c) {
+    load_library_ex(c, gm_wstr(arg(c, 0)));
+}
+void k_LoadLibraryExA(X86 *c) {
+    load_library_ex(c, gm_str(arg(c, 0)));
 }
 
 void k_FreeLibrary(X86 *c) {
@@ -1695,16 +1751,23 @@ void k_GetDiskFreeSpaceA(X86 *c) {
     disk_free_space(c);
 }
 
-void k_GetSystemDirectoryA(X86 *c) {
-    static const char dir[] = "C:\\Windows\\System32";
+void directory_path_a(X86 *c, const char *dir) {
     uint32_t buf = arg(c, 0), size = arg(c, 1);
-    uint32_t len = sizeof dir - 1;
-    if (size <= len) {
+    uint32_t len = (uint32_t)strlen(dir);
+    if (!buf || size <= len || !gm_valid(buf, len + 1)) {
         set_eax(c, len + 1);
         return;
     }
     memcpy(g_mem + buf, dir, len + 1);
     set_eax(c, len);
+}
+
+void k_GetSystemDirectoryA(X86 *c) {
+    directory_path_a(c, "C:\\Windows\\System32");
+}
+
+void k_GetWindowsDirectoryA(X86 *c) {
+    directory_path_a(c, "C:\\Windows");
 }
 
 // GetTempPathA(nBufferLength, lpBuffer). The guest sees a virtual
@@ -5114,6 +5177,12 @@ void create_file_named(X86 *c, const std::string &name) {
 }
 
 void get_file_attributes_named(X86 *c, const std::string &name) {
+    size_t start = name.compare(0, 4, "\\\\?\\") == 0 ? 4 : 0;
+    if (name.find_first_of("*?\"<>|", start) != std::string::npos) {
+        set_last_error(123);
+        set_eax(c, 0xffffffffu);
+        return;
+    }
     std::string host = win32_host_path(name);
     OsStat st{};
     if (host.empty() || os_stat(host.c_str(), &st) != 0) {
@@ -5865,6 +5934,7 @@ const ImportShim g_kernel32_shims[] = {
     {"KERNEL32.dll", "GlobalReAlloc", 3, k_GlobalReAlloc},
     {"KERNEL32.dll", "GlobalFree", 1, k_GlobalFree},
     {"KERNEL32.dll", "GlobalLock", 1, k_GlobalLock},
+    {"KERNEL32.dll", "GlobalHandle", 1, k_GlobalHandle},
     {"KERNEL32.dll", "GlobalUnlock", 1, k_GlobalUnlock},
     {"KERNEL32.dll", "LocalAlloc", 2, k_LocalAlloc},
     {"KERNEL32.dll", "LocalFree", 1, k_LocalFree},
@@ -5902,6 +5972,7 @@ const ImportShim g_kernel32_shims[] = {
     {"KERNEL32.dll", "GetVolumeInformationA", 8, k_GetVolumeInformationA},
     {"KERNEL32.dll", "GetDiskFreeSpaceA", 5, k_GetDiskFreeSpaceA},
     {"KERNEL32.dll", "GetSystemDirectoryA", 2, k_GetSystemDirectoryA},
+    {"KERNEL32.dll", "GetWindowsDirectoryA", 2, k_GetWindowsDirectoryA},
     {"KERNEL32.dll", "GetTempPathA", 2, k_GetTempPathA},
     {"KERNEL32.dll", "GetTempPathW", 2, k_GetTempPathW},
     {"KERNEL32.dll", "GetThreadContext", 2, k_GetThreadContext},
@@ -5917,6 +5988,7 @@ const ImportShim g_kernel32_shims[] = {
     {"KERNEL32.dll", "LoadLibraryA", 1, k_LoadLibraryA},
     {"KERNEL32.dll", "LoadLibraryW", 1, k_LoadLibraryW},
     {"KERNEL32.dll", "LoadLibraryExW", 3, k_LoadLibraryExW},
+    {"KERNEL32.dll", "LoadLibraryExA", 3, k_LoadLibraryExA},
     {"KERNEL32.dll", "FreeLibrary", 1, k_FreeLibrary},
     {"KERNEL32.dll", "GetProcAddress", 2, k_GetProcAddress},
     {"KERNEL32.dll", "GetCommandLineA", 0, k_GetCommandLineA},

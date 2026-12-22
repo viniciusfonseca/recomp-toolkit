@@ -560,6 +560,46 @@ void g_DeleteDC(X86 *c) {
 
 // SelectObject(hdc, object): a bitmap goes into the DC and the previous one
 // comes back; a pen, brush or font is accepted as selected.
+void g_SetMapMode(X86 *c) {
+    if (arg(c, 1) != 1) {
+        imports_decline(c, "SetMapMode", 0);
+        return;
+    }
+    set_eax(c, dc_of(arg(c, 0)) ? 1 : 0);
+}
+void g_SetTextAlign(X86 *c) {
+    auto *dc = dc_of(arg(c, 0));
+    if (!dc) {
+        set_eax(c, 0xffffffffu);
+        return;
+    }
+    set_eax(c, dc->text_align);
+    dc->text_align = arg(c, 1);
+}
+void g_GetCurrentObject(X86 *c) {
+    auto *dc = dc_of(arg(c, 0));
+    uint32_t handle = 0;
+    if (dc) {
+        switch (arg(c, 1)) {
+        case 1:
+            handle = dc->pen;
+            break;
+        case 2:
+            handle = dc->brush;
+            break;
+        case 5:
+            handle = dc->palette;
+            break;
+        case 6:
+            handle = dc->font;
+            break;
+        case 7:
+            handle = dc->bitmap ? dc->bitmap : DEFAULT_BITMAP;
+            break;
+        }
+    }
+    set_eax(c, handle);
+}
 void g_SelectObject(X86 *c) {
     uint32_t hdc = arg(c, 0), obj = arg(c, 1);
     if (!dc_of(hdc)) {
@@ -805,6 +845,9 @@ const ImportShim g_gdi32_shims[] = {
     {"GDI32.dll", "ExtEscape", 6, g_ExtEscape},
     {"GDI32.dll", "DeleteDC", 1, g_DeleteDC},
     {"GDI32.dll", "SelectObject", 2, g_SelectObject},
+    {"GDI32.dll", "SetMapMode", 2, g_SetMapMode},
+    {"GDI32.dll", "SetTextAlign", 2, g_SetTextAlign},
+    {"GDI32.dll", "GetCurrentObject", 2, g_GetCurrentObject},
     {"GDI32.dll", "SetDIBColorTable", 4, g_SetDIBColorTable},
     {"GDI32.dll", "CreatePalette", 1, g_CreatePalette},
     {"GDI32.dll", "SelectPalette", 3, g_SelectPalette},

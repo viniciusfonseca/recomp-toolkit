@@ -1148,6 +1148,7 @@ void k_EnumResourceNamesA(X86 *c) {
 
 static const ImportShim g_kernel32_wide[] = {
     {"KERNEL32.dll", "FindResourceW", 3, k_FindResourceW},
+    {"SHLWAPI.dll", "ord66", 3, k_FindResourceW},
     {"KERNEL32.dll", "LoadResource", 2, k_LoadResource},
     {"KERNEL32.dll", "LockResource", 1, k_LockResource},
     {"KERNEL32.dll", "SizeofResource", 2, k_SizeofResource},
@@ -1208,6 +1209,7 @@ static const ImportShim g_kernel32_wide[] = {
     {"KERNEL32.dll", "WritePrivateProfileStringW", 4, k_WritePrivateProfileStringW},
 
     {"KERNEL32.dll", "CreateFileW", 7, k_CreateFileW},
+    {"SHLWAPI.dll", "ord52", 7, k_CreateFileW},
     {"KERNEL32.dll", "FindFirstFileW", 2, k_FindFirstFileW},
     {"KERNEL32.dll", "FindNextFileW", 2, k_FindNextFileW},
     {"KERNEL32.dll", "GetFullPathNameW", 4, k_GetFullPathNameW},

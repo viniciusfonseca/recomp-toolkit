@@ -2259,7 +2259,7 @@ void DirectSoundCreate8(X86 *c) {
 // Enumerate the primary-driver alias followed by the concrete software device.
 // Callers may skip the NULL-GUID alias when choosing a playback device. All
 // callback pointers refer to guest storage valid until enumeration returns.
-void DirectSoundEnumerateA(X86 *c) {
+template <bool Wide> void enumerate_playback(X86 *c) {
     uint32_t cb = arg(c, 0), ctx = arg(c, 1);
     if (!cb) {
         set_eax(c, DSERR_INVALIDPARAM);
@@ -2270,11 +2270,17 @@ void DirectSoundEnumerateA(X86 *c) {
         set_eax(c, E_OUTOFMEMORY);
         return;
     }
-    gm_put_str(strs, "Primary Sound Driver", 64);
-    gm_put_str(strs + 64, "dsound.dll", 64);
+    const auto put = [](uint32_t out, const char *s) {
+        if constexpr (Wide)
+            gm_put_wstr(out, s, 32);
+        else
+            gm_put_str(out, s, 64);
+    };
+    put(strs, "Primary Sound Driver");
+    put(strs + 64, "dsound.dll");
     if (guest_call(c, cb, 0, strs, strs + 64, ctx)) {
         memcpy(gm_ptr(strs + 128), GUID_RecompPlayback_, 16);
-        gm_put_str(strs, "Recomp Software Playback", 64);
+        put(strs, "Recomp Software Playback");
         guest_call(c, cb, strs + 128, strs, strs + 64, ctx);
     }
     heap_free(strs);
@@ -2347,8 +2353,10 @@ static ComObj *dsound_create() {
 const ImportShim g_dsound_exports[] = {
     {"DSOUND.dll", "ord1", 3, DirectSoundCreate},
     {"DSOUND.dll", "DirectSoundCreate", 3, DirectSoundCreate},
-    {"DSOUND.dll", "ord2", 2, DirectSoundEnumerateA},
-    {"DSOUND.dll", "DirectSoundEnumerateA", 2, DirectSoundEnumerateA},
+    {"DSOUND.dll", "ord2", 2, enumerate_playback<false>},
+    {"DSOUND.dll", "DirectSoundEnumerateA", 2, enumerate_playback<false>},
+    {"DSOUND.dll", "ord3", 2, enumerate_playback<true>},
+    {"DSOUND.dll", "DirectSoundEnumerateW", 2, enumerate_playback<true>},
     {"DSOUND.dll", "ord11", 3, DirectSoundCreate8},
     {"DSOUND.dll", "DirectSoundCreate8", 3, DirectSoundCreate8},
     {"DSOUND.dll", "ord6", 3, DirectSoundCaptureCreate},

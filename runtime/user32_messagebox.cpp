@@ -336,6 +336,7 @@ uint32_t user32_message_box_show(X86 *c, uint32_t owner, const std::string &titl
     Request request;
     request.title = title;
     request.text = text;
+    LOGV("MessageBox: %.100s - %.320s", request.title.c_str(), request.text.c_str());
     request.has_owner = owner != 0;
     if (!prepare_request(type, request)) {
         set_last_error(87);

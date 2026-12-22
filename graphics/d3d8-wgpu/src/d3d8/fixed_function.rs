@@ -118,7 +118,7 @@ impl FvfLayout {
                         shader_location: 2,
                     },
                     // A single-set FVF exposes set 1 as an alias of set 0 so
-                    // the one two-stage shader always has a `location(3)`
+                    // the shared shader always has a `location(3)`
                     // input. A stage that selects the missing set 1 samples
                     // `(0, 0)` and ignores this aliased value.
                     wgpu::VertexAttribute {
@@ -157,6 +157,18 @@ impl FvfLayout {
                     },
                 ],
             }),
+            0x212 | 0x2d2 => {
+                let mut layout = Self::decode(if raw == 0x212 { 0x112 } else { 0x152 })?;
+                let uv = if raw == 0x212 { 24 } else { 32 };
+                layout.stride = uv + 16;
+                layout.texcoord_sets = 2;
+                for attr in &mut layout.attributes {
+                    if matches!(attr.shader_location, 2 | 3) {
+                        attr.offset = uv + u64::from(attr.shader_location - 2) * 8;
+                    }
+                }
+                Ok(layout)
+            }
             FVF_XYZ_NORMAL_TEX1 => Ok(Self {
                 stride: 32,
                 texcoord_sets: 1,
@@ -666,29 +678,14 @@ impl StageUniform {
     }
 }
 
-/// Group 0 binding 1 uniform for the two-stage textured shader: stage 0 then
-/// stage 1, in order. `StagesUniform` keeps the array a single 16-byte-aligned
-/// binding so the shader indexes it with a constant.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StagesUniform {
-    pub stages: [StageUniform; 2],
+    pub stages: [StageUniform; 4],
 }
 
 impl StagesUniform {
-    /// Pack both resolved stages (stage 0 first), treating every selected
-    /// texture-coordinate set as present. Unit tests and CPU helpers use this;
-    /// the draw path uses [`Self::for_fvf`].
-    pub fn new(
-        stage0: &crate::d3d8::state::TextureStage,
-        stage1: &crate::d3d8::state::TextureStage,
-    ) -> Self {
-        Self {
-            stages: [StageUniform::new(stage0), StageUniform::new(stage1)],
-        }
-    }
-
-    /// Pack both resolved stages for an FVF carrying `texcoord_sets` texture
+    /// Pack the resolved stages for an FVF carrying `texcoord_sets` texture
     /// coordinate sets. A stage that selects a set the FVF does not carry is
     /// marked unavailable, so the fragment shader samples `(0, 0)`.
     ///
@@ -701,20 +698,16 @@ impl StagesUniform {
     /// set to zero. The original runtime's documented behavior is not in the
     /// repository; these are the D3D8/D3D9 implementations this project uses as
     /// its reference, so the bridge follows them rather than failing the draw.
-    pub fn for_fvf(
-        stage0: &crate::d3d8::state::TextureStage,
-        stage1: &crate::d3d8::state::TextureStage,
-        texcoord_sets: u32,
-    ) -> Self {
-        let mut stages = [StageUniform::new(stage0), StageUniform::new(stage1)];
-        for (uniform, stage) in stages.iter_mut().zip([stage0, stage1].iter()) {
+    pub fn for_fvf(resolved: &[crate::d3d8::state::TextureStage; 4], texcoord_sets: u32) -> Self {
+        let mut stages = resolved.each_ref().map(StageUniform::new);
+        for (uniform, stage) in stages.iter_mut().zip(resolved) {
             uniform.tex_coord_available =
                 u32::from(texcoord_available(stage.tex_coord_index, texcoord_sets));
         }
         Self { stages }
     }
 
-    /// Pack both resolved stages for a pre-transformed (`XYZRHW`) draw.
+    /// Pack the resolved stages for a pre-transformed (`XYZRHW`) draw.
     ///
     /// D3D8 does not transform the texture coordinates of pre-transformed
     /// vertices (`Texture Coordinate Transformations`: "Direct3D does not
@@ -723,11 +716,10 @@ impl StagesUniform {
     /// therefore sees a disabled transform, so the draw cannot apply it a
     /// second time.
     pub fn for_pre_transformed(
-        stage0: &crate::d3d8::state::TextureStage,
-        stage1: &crate::d3d8::state::TextureStage,
+        resolved: &[crate::d3d8::state::TextureStage; 4],
         texcoord_sets: u32,
     ) -> Self {
-        let mut uniform = Self::for_fvf(stage0, stage1, texcoord_sets);
+        let mut uniform = Self::for_fvf(resolved, texcoord_sets);
         for stage in &mut uniform.stages {
             stage.tex_transform = Mat4::IDENTITY.rows;
             stage.tex_transform_flags = 0;
@@ -919,15 +911,8 @@ pub fn alpha_test_pass(func: u32, reference: u32, alpha: f32) -> bool {
     }
 }
 
-/// Textured XYZ + diffuse + TEX1 WGSL. `vs_main` decodes the D3DCOLOR and
-/// passes the texture coordinate through; `fs_main` samples stage 0 and
-/// applies the resolved COLOROP/ALPHAOP subset. The sampler and 2D texture
-/// are group 1 bindings 0 and 1; the unbound case binds a 1x1 white texture as
-/// a fallback, but an unbound stage does not simply sample white. Wine's
-/// `is_invalid_op` (dlls/wined3d/utils.c) rewrites a stage op that reads
-/// TEXTURE with no texture to SELECTARG1(CURRENT), which
-/// `DeviceState::resolve_texture_stage` mirrors; the white fallback is only
-/// read by stages whose op does not reference TEXTURE.
+/// The four fixed-function stages share two FVF coordinate sets.
+/// Unbound texture reads are resolved by `DeviceState::resolve_texture_stage`.
 pub const TEXTURED_WGSL: &str = r#"
 struct TransformUniform {
     matrix: mat4x4<f32>,
@@ -956,7 +941,7 @@ struct StageUniform {
 };
 
 struct StagesUniform {
-    stages: array<StageUniform, 2>,
+    stages: array<StageUniform, 4>,
 };
 
 struct FogUniform {
@@ -998,6 +983,10 @@ var stage0_sampler: sampler;
 var stage1_tex: texture_2d<f32>;
 @group(1) @binding(3)
 var stage1_sampler: sampler;
+@group(1) @binding(4) var stage2_tex: texture_2d<f32>;
+@group(1) @binding(5) var stage2_sampler: sampler;
+@group(1) @binding(6) var stage3_tex: texture_2d<f32>;
+@group(1) @binding(7) var stage3_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -1018,6 +1007,7 @@ struct VertexOutput {
     // D3DTSS_TCI_CAMERASPACEPOSITION stages. Interpolated perspective-correct
     // so the fragment stage can apply the projective texture matrix there.
     @location(6) cam_pos: vec4<f32>,
+    @location(9) specular_alpha: f32,
 };
 
 @vertex
@@ -1089,6 +1079,7 @@ fn rhw_vertex(in: VertexInputRhw) -> VertexOutput {
     out.color = vec4<f32>(r, g, b, a);
     out.uv0 = in.uv0;
     out.uv1 = in.uv1;
+    out.specular_alpha = f32(in.specular >> 24u) / 255.0;
     out.specular = vec3<f32>(
         f32((in.specular >> 16u) & 0xffu) / 255.0,
         f32((in.specular >> 8u) & 0xffu) / 255.0,
@@ -1130,6 +1121,7 @@ fn vs_rhw_color_main(in: VertexInputRhwColor) -> VertexOutput {
 // D3DTA_COMPLEMENT and bit 0x20 is D3DTA_ALPHAREPLICATE.
 fn stage_arg(
     selector: u32,
+    specular: vec4<f32>,
     diffuse: vec4<f32>,
     current: vec4<f32>,
     texel: vec4<f32>,
@@ -1141,6 +1133,7 @@ fn stage_arg(
         case 1u: { v = current; }
         case 2u: { v = texel; }
         case 3u: { v = tfactor; }
+        case 4u: { v = specular; }
         default: { v = vec4<f32>(1.0, 1.0, 1.0, 1.0); }
     }
     if ((selector & 0x10u) != 0u) { v = vec4<f32>(1.0, 1.0, 1.0, 1.0) - v; }
@@ -1150,6 +1143,7 @@ fn stage_arg(
 
 fn stage_arg_a(
     selector: u32,
+    specular: vec4<f32>,
     diffuse: vec4<f32>,
     current: vec4<f32>,
     texel: vec4<f32>,
@@ -1161,6 +1155,7 @@ fn stage_arg_a(
         case 1u: { v = current.a; }
         case 2u: { v = texel.a; }
         case 3u: { v = tfactor.a; }
+        case 4u: { v = specular.a; }
         default: { v = 1.0; }
     }
     if ((selector & 0x10u) != 0u) { v = 1.0 - v; }
@@ -1271,6 +1266,7 @@ fn camera_space_texcoord(pos: vec4<f32>, m: mat4x4<f32>) -> vec2<f32> {
 // stage 0, the stage-0 result for stage 1). The result is clamped to [0,1]
 // before it feeds the next stage, as D3D8 does.
 fn eval_stage(
+    specular: vec4<f32>,
     s: StageUniform,
     current: vec4<f32>,
     diffuse: vec4<f32>,
@@ -1305,11 +1301,11 @@ fn eval_stage(
         f32(s.texture_factor & 0xffu) / 255.0,
         f32((s.texture_factor >> 24u) & 0xffu) / 255.0,
     );
-    let c1 = stage_arg(s.color_arg1, diffuse, current, texel, tfactor);
-    let c2 = stage_arg(s.color_arg2, diffuse, current, texel, tfactor);
+    let c1 = stage_arg(s.color_arg1, specular, diffuse, current, texel, tfactor);
+    let c2 = stage_arg(s.color_arg2, specular, diffuse, current, texel, tfactor);
     let rgb = color_op(s.color_op, c1, c2, current, diffuse, texel, tfactor);
-    let a1 = stage_arg_a(s.alpha_arg1, diffuse, current, texel, tfactor);
-    let a2 = stage_arg_a(s.alpha_arg2, diffuse, current, texel, tfactor);
+    let a1 = stage_arg_a(s.alpha_arg1, specular, diffuse, current, texel, tfactor);
+    let a2 = stage_arg_a(s.alpha_arg2, specular, diffuse, current, texel, tfactor);
     var alpha = alpha_op(s.alpha_op, a1, a2, current, diffuse, texel, tfactor);
     if (s.color_op == 24u) {
         // WineD3D wined3d_ffp_get_fs_settings: COLOROP DOTPRODUCT3 overrides
@@ -1317,8 +1313,8 @@ fn eval_stage(
         alpha = rgb.x;
     } else if (s.alpha_op == 24u) {
         alpha = dotproduct3(
-            stage_arg(s.alpha_arg1, diffuse, current, texel, tfactor),
-            stage_arg(s.alpha_arg2, diffuse, current, texel, tfactor));
+            stage_arg(s.alpha_arg1, specular, diffuse, current, texel, tfactor),
+            stage_arg(s.alpha_arg2, specular, diffuse, current, texel, tfactor));
     }
     return clamp(vec4<f32>(rgb, alpha), vec4<f32>(0.0), vec4<f32>(1.0));
 }
@@ -1369,18 +1365,20 @@ fn alpha_test_pass(alpha: f32) -> bool {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = in.color;
-    let r0 = eval_stage(stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos, stage0_tex, stage0_sampler);
-    let r1 = eval_stage(stages.stages[1], r0, diffuse, in.uv0, in.uv1, in.cam_pos, stage1_tex, stage1_sampler);
-    if (!alpha_test_pass(r1.a)) {
+    let r0 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos, stage0_tex, stage0_sampler);
+    let r1 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[1], r0, diffuse, in.uv0, in.uv1, in.cam_pos, stage1_tex, stage1_sampler);
+    let r2 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[2], r1, diffuse, in.uv0, in.uv1, in.cam_pos, stage2_tex, stage2_sampler);
+    let r3 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[3], r2, diffuse, in.uv0, in.uv1, in.cam_pos, stage3_tex, stage3_sampler);
+    if (!alpha_test_pass(r3.a)) {
         discard;
     }
     // D3DRS_SPECULARENABLE adds the vertex specular to the RGB after texture
     // blending and before fog, clamped. Alpha is unaffected.
-    var rgb = r1.rgb;
+    var rgb = r3.rgb;
     if (transform.rhw[1] != 0u) {
         rgb = clamp(rgb + in.specular, vec3<f32>(0.0), vec3<f32>(1.0));
     }
-    return vec4<f32>(apply_fog(rgb, in.fogdist, in.fogfactor), r1.a);
+    return vec4<f32>(apply_fog(rgb, in.fogdist, in.fogfactor), r3.a);
 }
 "#;
 
@@ -1556,7 +1554,7 @@ mod tests {
         assert_eq!(layout.attributes[2].format, wgpu::VertexFormat::Float32x2);
         assert_eq!(layout.attributes[2].offset, 16);
         assert_eq!(layout.attributes[2].shader_location, 2);
-        // Set 1 is exposed as an alias of set 0 so the shared two-stage shader
+        // Set 1 is exposed as an alias of set 0 so the shared shader
         // always has a location(3) input.
         assert_eq!(layout.attributes[3].format, wgpu::VertexFormat::Float32x2);
         assert_eq!(layout.attributes[3].offset, 16);
@@ -1593,7 +1591,7 @@ mod tests {
         assert_eq!(layout.attributes[1].shader_location, 2);
         assert_eq!(layout.attributes[1].format, wgpu::VertexFormat::Float32x2);
         assert_eq!(layout.attributes[1].offset, 24);
-        // Set 1 aliases set 0 for the shared two-stage shader.
+        // Set 1 aliases set 0 for the shared shader.
         assert_eq!(layout.attributes[2].shader_location, 3);
         assert_eq!(layout.attributes[2].offset, 24);
         assert_eq!(layout.vertex_buffer_layout().array_stride, 32);
@@ -1801,8 +1799,8 @@ mod tests {
         // std140-style layout: the bias follows the transform flags. wgpu
         // checks this host layout against the WGSL struct at pipeline creation.
         assert_eq!(&bytemuck::bytes_of(&u)[112..116], &0.8f32.to_le_bytes());
-        let both = StagesUniform::new(&stage, &stage);
-        assert_eq!(bytemuck::bytes_of(&both).len(), 256);
+        let packed = StagesUniform::for_fvf(&[stage; 4], 2);
+        assert_eq!(bytemuck::bytes_of(&packed).len(), 512);
         // The shader must sample with the bias, not plain `textureSample`.
         assert!(TEXTURED_WGSL.contains("textureSampleBias(tex, samp, uv, s.lod_bias)"));
     }
@@ -1872,14 +1870,14 @@ mod tests {
         assert!(texcoord_available(1, 2));
         // FVF 0x142 carries only set 0: a stage 1 that selects set 1 is
         // unavailable and samples (0, 0) rather than aborting or aliasing set 0.
-        let stages = StagesUniform::for_fvf(&stage(0), &stage(1), 1);
+        let stages = StagesUniform::for_fvf(&[stage(0), stage(1), stage(0), stage(1)], 1);
         assert_eq!(stages.stages[0].tex_coord_available, 1);
         assert_eq!(stages.stages[1].tex_coord_index, 1);
         assert_eq!(stages.stages[1].tex_coord_available, 0);
         // FVF 0x242 carries set 1, so the same stage state is available.
-        let stages = StagesUniform::for_fvf(&stage(0), &stage(1), 2);
+        let stages = StagesUniform::for_fvf(&[stage(0), stage(1), stage(0), stage(1)], 2);
         assert_eq!(stages.stages[1].tex_coord_available, 1);
-        assert_eq!(bytemuck::bytes_of(&stages).len(), 256);
+        assert_eq!(bytemuck::bytes_of(&stages).len(), 512);
     }
 
     #[test]
@@ -1910,12 +1908,12 @@ mod tests {
             address_v: 1,
         };
         // A world (non-RHW) draw keeps the matrix so the shader applies it.
-        let world = StagesUniform::for_fvf(&stage, &stage, 2);
+        let world = StagesUniform::for_fvf(&[stage; 4], 2);
         assert_eq!(world.stages[0].tex_transform_flags, 2);
         assert_eq!(world.stages[0].tex_transform[0][0], 46.0);
         // A pre-transformed (XYZRHW) draw drops it: ProcessVertices already
         // baked the coordinate.
-        let rhw = StagesUniform::for_pre_transformed(&stage, &stage, 2);
+        let rhw = StagesUniform::for_pre_transformed(&[stage; 4], 2);
         for uniform in &rhw.stages {
             assert_eq!(uniform.tex_transform_flags, 0);
             assert_eq!(uniform.tex_transform, Mat4::IDENTITY.rows);
@@ -1932,7 +1930,7 @@ mod tests {
             tex_transform_flags: 0x103,
             ..stage
         };
-        let rhw = StagesUniform::for_pre_transformed(&generated, &generated, 2);
+        let rhw = StagesUniform::for_pre_transformed(&[generated; 4], 2);
         for uniform in &rhw.stages {
             assert_eq!(
                 uniform.tex_coord_gen,
@@ -1973,7 +1971,7 @@ mod tests {
         assert!(TEXTURED_WGSL.contains("fn camera_space_texcoord(pos: vec4<f32>, m: mat4x4<f32>)"));
         assert!(TEXTURED_WGSL.contains("if (s.tex_coord_gen == 1u)"));
         assert!(TEXTURED_WGSL.contains(
-            "let r0 = eval_stage(stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos"
+            "let r0 = eval_stage(vec4<f32>(in.specular, in.specular_alpha), stages.stages[0], diffuse, diffuse, in.uv0, in.uv1, in.cam_pos"
         ));
         assert!(
             TEXTURED_WGSL.contains("out.cam_pos = fog.world_view * vec4<f32>(in.position, 1.0)")
@@ -1983,10 +1981,15 @@ mod tests {
 
 /// Float diffuse produced by the bounded software lighting stage, without an
 /// intermediate D3DCOLOR quantization. Position and UV retain guest values.
-pub fn lit_layout() -> FvfLayout {
+pub fn lit_layout(fvf: u32) -> FvfLayout {
     let mut layout = FvfLayout::decode(0x152).unwrap();
     layout.attributes[1].format = wgpu::VertexFormat::Float32x4;
     layout.attributes[1].offset = 12;
+    if matches!(fvf, 0x212 | 0x2d2) {
+        layout.stride = 44;
+        layout.texcoord_sets = 2;
+        layout.attributes[3].offset = 36;
+    }
     layout
 }
 
@@ -2013,6 +2016,13 @@ pub fn lit_shader_source(textured: bool) -> String {
 /// Guest XYZ/NORMAL stream layout for diffuse lighting in the vertex shader.
 pub fn gpu_lit_layout(fvf: u32) -> FvfLayout {
     let mut layout = FvfLayout::decode(fvf).unwrap();
+    if fvf == 0x2d2 {
+        layout.attributes.push(wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: 28,
+            shader_location: 5,
+        });
+    }
     layout.attributes.push(wgpu::VertexAttribute {
         format: wgpu::VertexFormat::Float32x3,
         offset: 12,
@@ -2034,7 +2044,24 @@ pub fn gpu_lit_source(mut source: String, fvf: u32) -> String {
         "struct VertexInput {\n    @location(4) normal: vec3<f32>,",
         1,
     );
-    let color = if fvf == 0x152 {
+    if fvf == 0x2d2 {
+        source = source.replacen(
+            "struct VertexInput {",
+            "struct VertexInput {\n    @location(5) specular: u32,",
+            1,
+        );
+        let alpha = if source.contains("specular_alpha: f32") {
+            "out.specular_alpha = lighting_color(in.specular).a;"
+        } else {
+            ""
+        };
+        source = source.replacen(
+            "out.specular = vec3<f32>(0.0);",
+            &format!("out.specular = lighting_color(in.specular).rgb;{alpha}"),
+            1,
+        );
+    }
+    let color = if matches!(fvf, 0x152 | 0x2d2) {
         source = source.replacen(
             "@location(1) color: vec4<f32>",
             "@location(1) color: u32",

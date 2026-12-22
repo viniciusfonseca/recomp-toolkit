@@ -4,6 +4,8 @@
 #include <string>
 
 void kernel32_wide_register();
+uint32_t kernel32_query_token();
+bool kernel32_is_query_token(uint32_t handle);
 void kernel32_exit_process(uint32_t code);
 void kernel32_exit_thread(X86 *c);
 std::string current_directory();

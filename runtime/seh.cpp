@@ -318,9 +318,12 @@ uint64_t recomp_seh_frame_mark(X86 *) {
 
 void recomp_seh_frame_orphan(X86 *c, uint64_t mark) {
     SehState &state = tls_state;
+    const uint32_t head = chain_head(c);
     for (SehFrame *f : state.frames)
-        if (f->cpu == c && f->generation > mark && !f->retired &&
-            f->callback_depth == recomp_callback_depth() && f->registration >= c->r[R_ESP]) {
+        if (f->cpu == c &&
+            (f->generation > mark || (f->generation == mark && f->registration == head)) &&
+            !f->retired && f->callback_depth == recomp_callback_depth() &&
+            f->registration >= c->r[R_ESP]) {
             f->orphan = true;
             LOGV("SEH orphan: registration=%08x established=%08x EIP=%08x ESP=%08x",
                  f->registration, f->establishing_eip, c->eip, c->r[R_ESP]);

@@ -144,6 +144,8 @@ int os_fd_dup(int fd);
 int os_fd_fsync(int fd);
 int os_fd_truncate(int fd, int64_t length);
 int os_fd_stat(int fd, OsStat *out);
+int os_fd_birthtime(int fd, int64_t *seconds);
+int os_user_is_admin(void);
 // A FILE over an open descriptor, which then owns it.
 void *os_fdopen(int fd, const char *mode);
 

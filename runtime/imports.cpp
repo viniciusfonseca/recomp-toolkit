@@ -327,6 +327,65 @@ uint32_t imports_resolve(const char *dll, const char *name) {
                                     ri->second.argc_stdcall);
 }
 
+uint32_t imports_module_image(const char *dll) {
+    std::vector<std::string> names;
+    const std::string prefix = key_of(dll, "");
+    uint32_t bytes = 0x1000 + 40 + strlen(dll) + 1;
+    for (const auto &item : registry()) {
+        if (item.first.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        const char *name = item.second.name;
+        if (!name || !imports_implemented(dll, name))
+            continue;
+        names.emplace_back(name);
+        bytes += 10 + strlen(name) + 1;
+    }
+    std::sort(names.begin(), names.end());
+    uint32_t size = (bytes + 4095u) & ~4095u;
+    uint32_t base = heap_alloc(size, true, 65536);
+    if (!base)
+        return 0;
+    uint32_t nt = base + 0x80;
+    wr16(base, 0x5a4d);
+    wr32(base + 0x3c, 0x80);
+    wr32(nt, 0x4550);
+    wr16(nt + 4, 0x14c);
+    wr16(nt + 20, 224);
+    wr16(nt + 22, 0x2102);
+    wr16(nt + 24, 0x10b);
+    wr32(nt + 52, base);
+    wr32(nt + 56, 4096);
+    wr32(nt + 60, 512);
+    wr32(nt + 80, size);
+    wr32(nt + 84, 512);
+    wr32(nt + 116, 16);
+    if (names.empty())
+        return base;
+    wr32(nt + 120, 4096);
+    wr32(nt + 124, bytes - 4096);
+    uint32_t dir = base + 4096, count = (uint32_t)names.size();
+    uint32_t funcs = dir + 40, strings = funcs + count * 4, ords = strings + count * 4;
+    uint32_t cursor = ords + count * 2;
+    wr32(dir + 12, cursor - base);
+    wr32(dir + 16, 1);
+    wr32(dir + 20, count);
+    wr32(dir + 24, count);
+    wr32(dir + 28, funcs - base);
+    wr32(dir + 32, strings - base);
+    wr32(dir + 36, ords - base);
+    memcpy(gm_ptr(cursor), dll, strlen(dll) + 1);
+    cursor += strlen(dll) + 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        const char *name = names[i].c_str();
+        wr32(funcs + 4 * i, imports_resolve(dll, name) - base);
+        wr32(strings + 4 * i, cursor - base);
+        wr16(ords + 2 * i, (uint16_t)i);
+        memcpy(gm_ptr(cursor), name, names[i].size() + 1);
+        cursor += names[i].size() + 1;
+    }
+    return base;
+}
+
 bool imports_serves_module(const char *dll) {
     if (!dll || !*dll)
         return false;

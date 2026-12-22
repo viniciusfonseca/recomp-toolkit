@@ -2201,6 +2201,18 @@ int main(int argc, char **argv) {
 #ifdef __EMSCRIPTEN__
     return web_main(argc, argv);
 #endif
+#ifdef RECOMP_DESKTOP_PROFILE
+    if (host_layout().developer && !recomp_env("PROFILE_DIR")) {
+        const std::string profile = host_layout().checkout_root + "/" + RECOMP_DESKTOP_PROFILE;
+        os_setenv("RECOMP_PROFILE_DIR", profile.c_str());
+        if (!recomp_env("REGISTRY"))
+            os_setenv("RECOMP_REGISTRY", (profile + "/registry.json").c_str());
+    }
+#endif
+#ifdef RECOMP_DESKTOP_ARGS
+    if (!recomp_env("GUEST_ARGS"))
+        os_setenv("RECOMP_GUEST_ARGS", RECOMP_DESKTOP_ARGS);
+#endif
     // --version and --probe-layout answer before SDL or the GPU come up, so a
     // packaged build can be checked on a machine with neither a display nor
     // the game.

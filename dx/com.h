@@ -534,6 +534,7 @@ struct ComObj {
     // surface holds its device alive; the device must not retain it in return.
     uint32_t d3d8_backbuffer = 0;
     uint32_t d3d8_present_flags = 0;
+    bool d3d8_cursor_visible = false;
     std::array<std::array<uint32_t, 2>, 16> d3d8_streams{};
     uint32_t d3d8_lock_flags = 0;
     std::array<uint32_t, 4> d3d8_lock_rect{};

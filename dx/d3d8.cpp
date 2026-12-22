@@ -39,7 +39,7 @@ constexpr uint32_t D8_ERR_NOTAVAILABLE = 0x8876086Au;
 #include "d3d8_constants.inc"
 
 // D3DSWAPEFFECT. The host owns presentation: a single offscreen target is
-// blitted to the window, so DISCARD, FLIP and COPY_VSYNC all mean
+// blitted to the window, so DISCARD, FLIP, COPY and COPY_VSYNC all mean
 //
 //   "render into the target, then present the completed frame".
 //
@@ -127,7 +127,6 @@ ComObj *d8_tex(X86 *c) {
 }
 
 D3dHostDevice *d8_cpu_state(ComObj *dev);
-bool d8_pixel_shader_bound(ComObj *dev);
 uint32_t d8_selected_vertex_shader(ComObj *dev);
 
 recomp::d3d::DeviceInfo d8_device_info(ComObj *dev) {
@@ -255,9 +254,7 @@ void write_caps(uint32_t addr) {
     // a refresh count, so only IMMEDIATE is truthful. The ONE..FOUR vblank
     // intervals are not modelled and are left out.
     wr32(addr + 0x14, D3DPRESENT_INTERVAL_IMMEDIATE);
-    // CursorCaps (+0x18) stays zero: SetCursorProperties/ShowCursor are not
-    // implemented, so a hardware-color cursor must not be advertised (a period
-    // HAL reported D3DCURSORCAPS_COLOR).
+    // CursorCaps stays zero until the device can accept a hardware cursor image.
     //
     // DevCaps (+0x1c). HWTRANSFORMANDLIGHT is load-bearing: a guest that gates
     // its configurable T&L path on this bit otherwise forces the software
@@ -402,19 +399,8 @@ void write_caps(uint32_t addr) {
              D3DTEXOPCAPS_MODULATEINVALPHA_ADDCOLOR | D3DTEXOPCAPS_MODULATEINVCOLOR_ADDALPHA |
              D3DTEXOPCAPS_BUMPENVMAP | D3DTEXOPCAPS_BUMPENVMAPLUMINANCE | D3DTEXOPCAPS_DOTPRODUCT3 |
              D3DTEXOPCAPS_MULTIPLYADD | D3DTEXOPCAPS_LERP);
-    // MaxTextureBlendStages/MaxSimultaneousTextures (+0x94/+0x98). Guest
-    // 0x007c2160 clamps both to 2 and only sets up (and later binds) that many
-    // texture stages; at 0 the game renders everything untextured, and at 1 it
-    // takes its single-stage path and never binds the base texture the world
-    // draws keep in stage 1 (0x007c2c70). The bridge composites two stages.
-    //
-    // DIVERGENCE(original): the reference adapter reported its hardware's count.
-    wr32(addr + 0x94, 2);
-#ifdef RECOMP_D3D8_WGPU
-    wr32(addr + 0x98, 4); // ps.1.1 has four independent samplers
-#else
-    wr32(addr + 0x98, 2);
-#endif
+    wr32(addr + 0x94, 4); // MaxTextureBlendStages
+    wr32(addr + 0x98, 4); // MaxSimultaneousTextures
     // VertexProcessingCaps (+0x9c). Texture-coordinate generation,
     // COLOR1/COLOR2 material sources, directional/point/spot lights, the local
     // viewer and the no-UBYTE4 rule are implemented. Not advertised: TWEENING
@@ -474,6 +460,7 @@ std::vector<DisplayMode> display_modes() {
         // Experimental extras: 4:3 above 1600x1200, and 1512x982 (this
         // MacBook's 3024x1964 panel at 1x points, ~1.54:1).
         {1440, 1080},
+        {1920, 1080},
         {1920, 1440},
         {1512, 982},
     };
@@ -773,7 +760,7 @@ void D8_CreateDevice(X86 *c) {
         com_ret(c, D8_ERR_INVALIDCALL);
         return;
     }
-    // DISCARD (1), FLIP (2) and COPY_VSYNC (4) are the swap effects the host
+    // DISCARD (1), FLIP (2), COPY (3) and COPY_VSYNC (4) are the swap effects the host
     // can honour by presenting a completed frame; reject any other semantics
     // instead of silently dropping them. FLIP is fullscreen-only in real D3D8,
     // so gate it on Windowed == FALSE. Windowed and fullscreen themselves
@@ -783,8 +770,8 @@ void D8_CreateDevice(X86 *c) {
     // guest surface is its handle. The presentation interval accepts Default
     // and IMMEDIATE, the ways RT3 asks for an unthrottled Present.
     uint32_t depth = rd32(pp + 32), depth_format = rd32(pp + 36), interval = rd32(pp + 48);
-    bool swap_ok = swap == D3DSWAPEFFECT_DISCARD || swap == D3DSWAPEFFECT_COPY_VSYNC ||
-                   (swap == D3DSWAPEFFECT_FLIP && !windowed);
+    bool swap_ok = swap == D3DSWAPEFFECT_DISCARD || swap == D3DSWAPEFFECT_COPY ||
+                   swap == D3DSWAPEFFECT_COPY_VSYNC || (swap == D3DSWAPEFFECT_FLIP && !windowed);
     bool interval_ok = interval == 0 || interval == D3DPRESENT_INTERVAL_IMMEDIATE;
     if (rd32(pp + 12) > 1 || rd32(pp + 16) || !swap_ok ||
         (depth && !d8_depth_format(depth_format)) ||
@@ -926,6 +913,18 @@ void Dev_Reset(X86 *c) {
 void Dev_TestCooperativeLevel(X86 *c) {
     com_ret(c, D8_OK);
 }
+void Dev_ShowCursor(X86 *c) {
+    ComObj *dev = d8_dev(c);
+    if (!dev) {
+        com_ret(c, 0);
+        return;
+    }
+    const bool previous = dev->d3d8_cursor_visible;
+    dev->d3d8_cursor_visible = arg(c, 1) != 0;
+    if (dev->d3d8_cursor_visible)
+        log_once("d3d8.device.ShowCursor", "d3d8: no device cursor image has been supplied");
+    com_ret(c, previous);
+}
 // (this, DWORD *pNumPasses). The engine's DoTextureTests (guest 0x005489f0)
 // probes the current texture/blend state and only keeps its texture path when
 // the probe reports S_OK and exactly one pass. The host composites the two
@@ -948,6 +947,16 @@ void Dev_ValidateDevice(X86 *c) {
 // available texture memory rather than a fabricated GPU size.
 void Dev_GetAvailableTextureMem(X86 *c) {
     com_ret(c, D8_AVAILABLE_TEXTURE_MEM);
+}
+void Dev_ResourceManagerDiscardBytes(X86 *c) {
+    ComObj *dev = d8_dev(c);
+    if (!dev || !dev->d3d8_device) {
+        com_ret(c, D8_ERR_INVALIDCALL);
+        return;
+    }
+    dev->d3d8_device->forget_textures();
+    recomp::d3d::discard_texture_uploads(*dev->d3d8_device->value);
+    com_ret(c, D8_OK);
 }
 // DIVERGENCE(original): accept gamma updates without changing host output.
 // SetGammaRamp returns void; com_ret only supplies the bridge's return ABI.
@@ -1051,6 +1060,18 @@ void Dev_SetTransform(X86 *c) {
         return;
     }
     com_ret(c, D8_ERR_INVALIDCALL);
+}
+void Dev_GetTransform(X86 *c) {
+    ComObj *dev = d8_dev(c);
+    uint32_t out = arg(c, 2);
+    if (!dev || !dev->d3d8_device || !out || !gm_valid(out, 64)) {
+        com_ret(c, D8_ERR_INVALIDCALL);
+        return;
+    }
+    auto result = recomp::d3d::get_transform(*dev->d3d8_device->value, arg(c, 1));
+    if (d3d_bridge_ok(result.status) && result.values.size() == 16)
+        memcpy(gm_ptr(out), result.values.data(), 64);
+    com_ret(c, bridge_result(c, result.status));
 }
 void Dev_SetViewport(X86 *c) {
     ComObj *dev = d8_dev(c);
@@ -1257,7 +1278,7 @@ static bool g_native_handoff_failed = false;
 void Dev_Present(X86 *c) {
     ComObj *dev = d8_dev(c);
     if (dev && dev->d3d8_device) {
-        if (arg(c, 1) || arg(c, 2) || arg(c, 3) || arg(c, 4)) {
+        if (arg(c, 1) || arg(c, 2) || (arg(c, 3) && arg(c, 3) != host_main_window()) || arg(c, 4)) {
             fprintf(stderr, "d3d8: Present rectangles/window override/dirty regions unsupported\n");
             fflush(stderr);
             imports_unsupported(c);
@@ -2608,10 +2629,6 @@ void Dev_GetVertexShader(X86 *c) {
 constexpr uint32_t D8_VERTEX_CONSTANT_REGISTERS = 96;
 constexpr uint32_t D8_PIXEL_CONSTANT_REGISTERS = 8;
 
-bool d8_pixel_shader_bound(ComObj *dev) {
-    return recomp::d3d::selected_shader(*d8_cpu_state(dev)->value, true) != 0;
-}
-
 // True when Set/Get may touch [reg, reg + count) and read/write the guest
 // buffer at `data`. A zero count copies nothing and touches no register, so it
 // succeeds even with a null pointer. count <= limit <= 96, so count * 16
@@ -3127,7 +3144,7 @@ void Dev_DrawPrimitive(X86 *c) {
         com_ret(c, D8_ERR_INVALIDCALL);
         return;
     }
-    for (uint32_t stage = 0; stage < (d8_pixel_shader_bound(dev) ? 4u : 2u); ++stage)
+    for (uint32_t stage = 0; stage < 4u; ++stage)
         if (!d8_sync_texture(c, dev, stage))
             return;
     if (recomp::d3d::shader_stream_count(*dev->d3d8_device->value) > 1) {
@@ -3192,7 +3209,7 @@ void Dev_DrawPrimitiveUP(X86 *c) {
         com_ret(c, D8_ERR_INVALIDCALL);
         return;
     }
-    for (uint32_t stage = 0; stage < (d8_pixel_shader_bound(dev) ? 4u : 2u); ++stage)
+    for (uint32_t stage = 0; stage < 4u; ++stage)
         if (!d8_sync_texture(c, dev, stage))
             return;
     auto status = recomp::d3d::draw_primitive(
@@ -3247,7 +3264,7 @@ void Dev_DrawIndexedPrimitiveUP(X86 *c) {
         com_ret(c, D8_ERR_INVALIDCALL);
         return;
     }
-    for (uint32_t stage = 0; stage < (d8_pixel_shader_bound(dev) ? 4u : 2u); ++stage)
+    for (uint32_t stage = 0; stage < 4u; ++stage)
         if (!d8_sync_texture(c, dev, stage))
             return;
     auto status = recomp::d3d::draw_indexed_primitive(
@@ -3283,7 +3300,7 @@ void Dev_DrawIndexedPrimitive(X86 *c) {
         com_ret(c, D8_ERR_INVALIDCALL);
         return;
     }
-    for (uint32_t stage = 0; stage < (d8_pixel_shader_bound(dev) ? 4u : 2u); ++stage)
+    for (uint32_t stage = 0; stage < 4u; ++stage)
         if (!d8_sync_texture(c, dev, stage))
             return;
     if (recomp::d3d::shader_stream_count(*dev->d3d8_device->value) > 1) {

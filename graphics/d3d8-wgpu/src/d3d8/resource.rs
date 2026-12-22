@@ -246,7 +246,7 @@ pub fn expand_indexed_into(
                 .ok_or_else(|| invalid("index count overflow"))?,
             draw.primitive_count,
         ),
-        2 | 6 => (
+        2 | 5 | 6 => (
             draw.primitive_count
                 .checked_add(2)
                 .ok_or_else(|| invalid("index count overflow"))?,
@@ -255,7 +255,7 @@ pub fn expand_indexed_into(
         _ => {
             return Err(RenderError::new(
                 "DrawIndexedPrimitive",
-                "unsupported topology; expected TRIANGLELIST (4), TRIANGLESTRIP (2) or TRIANGLEFAN (6)",
+                "unsupported topology; expected TRIANGLELIST (4), TRIANGLESTRIP (5) or TRIANGLEFAN (6)",
             ));
         }
     };
@@ -315,6 +315,15 @@ pub fn expand_indexed_into(
     let source = |t: usize| -> usize {
         match draw.topology {
             4 => t,
+            5 => {
+                let i = t / 3;
+                let corner = t % 3;
+                i + if i & 1 == 1 && corner < 2 {
+                    1 - corner
+                } else {
+                    corner
+                }
+            }
             2 => {
                 let i = t / 3;
                 i + t % 3

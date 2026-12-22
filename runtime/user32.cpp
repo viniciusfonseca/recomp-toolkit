@@ -681,6 +681,34 @@ void u_ClientToScreen(X86 *c) {
     set_eax(c, 1);
 }
 
+void u_CharNextA(X86 *c) {
+    uint32_t p = arg(c, 0);
+    set_eax(c, p && rd8(p) ? p + 1 : p);
+}
+
+void u_SetRectEmpty(X86 *c) {
+    uint32_t r = arg(c, 0);
+    bool valid = r && gm_valid(r, 16);
+    if (valid)
+        memset(gm_ptr(r), 0, 16);
+    set_eax(c, valid);
+}
+
+void u_EqualRect(X86 *c) {
+    uint32_t a = arg(c, 0), b = arg(c, 1);
+    set_eax(c, a && b && gm_valid(a, 16) && gm_valid(b, 16) && !memcmp(gm_ptr(a), gm_ptr(b), 16));
+}
+
+void u_IsRectEmpty(X86 *c) {
+    uint32_t r = arg(c, 0);
+    set_eax(c, !r || !gm_valid(r, 16) || int32_t(rd32(r)) >= int32_t(rd32(r + 8)) ||
+                   int32_t(rd32(r + 4)) >= int32_t(rd32(r + 12)));
+}
+
+void u_GetCaretBlinkTime(X86 *c) {
+    set_eax(c, 530);
+}
+
 void u_SetRect(X86 *c) {
     uint32_t r = arg(c, 0);
     if (r) {
@@ -1696,25 +1724,28 @@ static void format_into(X86 *c, uint32_t out, const std::string &fmt, uint32_t v
             while (i < fmt.size() && isdigit((unsigned char)fmt[i]))
                 spec.push_back(fmt[i++]);
         }
+        char length = 0;
         while (i < fmt.size() && (fmt[i] == 'l' || fmt[i] == 'h' || fmt[i] == 'w'))
-            ++i;
+            length = fmt[i++];
         if (i >= fmt.size())
             break;
         char conv = fmt[i++];
+        // wsprintfW can mix UTF-16 and ANSI arguments in a single format.
+        const bool wide_arg = length ? length != 'h' : wide == (conv == 's' || conv == 'c');
         uint32_t v = rd32(va);
         va += 4;
         char buf[512];
         switch (conv) {
         case 's':
         case 'S': {
-            std::string s = (wide == (conv == 's')) ? gm_wstr(v, 1024) : gm_str(v, 1024);
+            std::string s = wide_arg ? gm_wstr(v, 1024) : gm_str(v, 1024);
             spec.push_back('s');
             snprintf(buf, sizeof buf, spec.c_str(), s.c_str());
             break;
         }
         case 'c':
         case 'C':
-            if (wide == (conv == 'c')) {
+            if (wide_arg) {
                 std::string s = utf8_codepoint(v & 0xffff);
                 spec.push_back('s');
                 snprintf(buf, sizeof buf, spec.c_str(), s.c_str());
@@ -2174,6 +2205,7 @@ const ImportShim g_user32_shims[] = {
     // Published Win32 stdcall signatures; unsupported calls retain named faults.
     {"USER32.dll", "GetMenuStringA", 5, imports_unsupported},
     {"USER32.dll", "VkKeyScanA", 1, imports_unsupported},
+    {"USER32.dll", "CharNextA", 1, u_CharNextA},
     {"USER32.dll", "CharNextExA", 3, imports_unsupported},
     {"USER32.dll", "CharPrevExA", 4, imports_unsupported},
     {"USER32.dll", "DrawTextA", 5, imports_unsupported},
@@ -2193,6 +2225,10 @@ const ImportShim g_user32_shims[] = {
     {"USER32.dll", "AdjustWindowRectEx", 4, u_AdjustWindowRectEx},
     {"USER32.dll", "ClientToScreen", 2, u_ClientToScreen},
     {"USER32.dll", "SetRect", 5, u_SetRect},
+    {"USER32.dll", "SetRectEmpty", 1, u_SetRectEmpty},
+    {"USER32.dll", "IsRectEmpty", 1, u_IsRectEmpty},
+    {"USER32.dll", "EqualRect", 2, u_EqualRect},
+    {"USER32.dll", "GetCaretBlinkTime", 0, u_GetCaretBlinkTime},
     {"USER32.dll", "InvalidateRect", 3, u_InvalidateRect},
     {"USER32.dll", "SetLayeredWindowAttributes", 4, u_SetLayeredWindowAttributes},
     {"USER32.dll", "GetLayeredWindowAttributes", 4, u_GetLayeredWindowAttributes},

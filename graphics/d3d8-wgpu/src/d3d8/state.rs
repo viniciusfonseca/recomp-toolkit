@@ -23,9 +23,7 @@ use std::collections::BTreeMap;
 /// D3D8 exposes eight fixed-function texture stages.
 pub const MAX_TEXTURE_STAGES: usize = 8;
 
-/// Highest stage index the draw path implements. Stages above this that are
-/// active fail by name rather than being silently dropped.
-pub const MAX_SUPPORTED_TEXTURE_STAGES: u32 = 2;
+pub const MAX_SUPPORTED_TEXTURE_STAGES: u32 = 4;
 
 static NO_TEXTURE_STAGE_STATES: BTreeMap<u32, u32> = BTreeMap::new();
 
@@ -663,7 +661,7 @@ impl DeviceState {
         bound: bool,
     ) -> Result<TextureStage, RenderError> {
         let mut states = self.texture_stages[stage as usize].clone();
-        states.insert(11, stage);
+        states.insert(11, stage % 2);
         states.insert(24, 0);
         Self::resolve_stage(
             stage,
@@ -704,16 +702,6 @@ impl DeviceState {
     /// texture is bound, so an untextured FVF that never touched a stage keeps
     /// its existing untextured path.
     ///
-    /// Stages 0 and 1 are implemented. The op set is the one the guest's TSS
-    /// setup functions (`FUN_007c2940`, `FUN_007c2c70`, `FUN_007c2f80` and the
-    /// sibling `FUN_007c3c80`/`FUN_007c3730`/`FUN_007c3f80`) actually emit:
-    /// `DISABLE`, `SELECTARG1`, `SELECTARG2`, `MODULATE`, `MODULATE2X`,
-    /// `MODULATE4X`, `ADD`, `ADDSIGNED`, `ADDSIGNED2X`, `SUBTRACT` and the four
-    /// `BLEND*ALPHA` forms, with `DIFFUSE`/`CURRENT`/`TEXTURE`/`TFACTOR` and the
-    /// `COMPLEMENT`/`ALPHAREPLICATE` modifiers. `CURRENT` at stage 0 is the
-    /// diffuse colour and at stage 1 the stage-0 result (handled by the
-    /// shader). Every other op, argument, filter or address mode fails by name,
-    /// including an active stage >= 2.
     fn resolve_stage(
         stage: u32,
         states: &BTreeMap<u32, u32>,
@@ -758,7 +746,7 @@ impl DeviceState {
         };
         if stage >= MAX_SUPPORTED_TEXTURE_STAGES && active {
             return Err(fail(format!(
-                "texture stage {stage} is active but only stages 0 and 1 are implemented"
+                "texture stage {stage} is active but only stages 0 through 3 are implemented"
             )));
         }
         let op = |name: &str, value: u32| -> Result<(), RenderError> {
@@ -793,9 +781,13 @@ impl DeviceState {
                 )));
             }
             match value & d3dta::SELECTMASK {
-                d3dta::DIFFUSE | d3dta::CURRENT | d3dta::TEXTURE | d3dta::TFACTOR => Ok(value),
+                d3dta::DIFFUSE
+                | d3dta::CURRENT
+                | d3dta::TEXTURE
+                | d3dta::TFACTOR
+                | d3dta::SPECULAR => Ok(value),
                 other => Err(fail(format!(
-                    "{name} = {other:#x} is not DIFFUSE/CURRENT/TEXTURE/TFACTOR"
+                    "{name} = {other:#x} is not DIFFUSE/CURRENT/TEXTURE/TFACTOR/SPECULAR"
                 ))),
             }
         };
@@ -1293,7 +1285,10 @@ impl DeviceState {
         let pre_transformed = matches!(fvf, 0x0044 | 0x0144 | 0x01C4 | 0x02C4);
         // 0x112 (XYZ/NORMAL/TEX1) and 0x152 (XYZ/NORMAL/DIFFUSE/TEX1) both
         // carry a normal, so they feed the implemented lighting stage.
-        self.validate_fixed_function(matches!(fvf, 0x0112 | 0x0152), pre_transformed)
+        self.validate_fixed_function(
+            matches!(fvf, 0x0112 | 0x0152 | 0x212 | 0x2d2),
+            pre_transformed,
+        )
     }
 
     fn validate_fixed_function(
@@ -2126,7 +2121,7 @@ mod tests {
         );
         assert!(
             resolve(|s| {
-                s.set_texture_stage_state(0, 2, d3dta::SPECULAR).unwrap();
+                s.set_texture_stage_state(0, 2, d3dta::TEMP).unwrap();
             })
             .contains("COLORARG1")
         );
@@ -2160,17 +2155,17 @@ mod tests {
             })
             .contains("MIRRORONCE")
         );
-        // Stage 2 is a named boundary, not a silent drop.
+        // Stage 4 is a named boundary, not a silent drop.
         let mut state = DeviceState::new(64, 64);
         state
-            .set_texture_stage_state(2, 1, D3DTEXTUREOP::Modulate.raw())
+            .set_texture_stage_state(4, 1, D3DTEXTUREOP::Modulate.raw())
             .unwrap();
         assert!(
             state
-                .resolve_texture_stage(2, true)
+                .resolve_texture_stage(4, true)
                 .unwrap_err()
                 .cause
-                .contains("stage 2")
+                .contains("stage 4")
         );
     }
 

@@ -84,6 +84,8 @@ impl LitInput {
     /// named refusals rather than silently unlit output.
     pub(crate) fn from_fvf(fvf: u32) -> Result<Self, RenderError> {
         match fvf {
+            0x212 => Ok(Self { stride: 40, ..Self::XYZ_NORMAL_TEX1 }),
+            0x2d2 => Ok(Self { stride: 48, uv_offset: 32, ..Self::XYZ_NORMAL_DIFFUSE_TEX1 }),
             0x0152 => Ok(Self::XYZ_NORMAL_DIFFUSE_TEX1),
             0x0112 => Ok(Self::XYZ_NORMAL_TEX1),
             other => Err(RenderError::new(
@@ -520,7 +522,7 @@ impl DeviceState {
     /// 0x152: XYZ at 0, NORMAL at 12, D3DCOLOR at 24, float2 UV at 28.
     /// 0x112: XYZ at 0, NORMAL at 12, float2 UV at 24, material diffuse.
     /// Evaluate in camera space and keep floating diffuse until rasterization.
-    /// Writes exactly `(end - start) * 36` bytes into `out`, packing the
+    /// Writes 36 or 44 bytes per vertex into `out`, packing the
     /// `start..end` vertex range from output slot zero. The caller-owned scratch
     /// buffer lets a draw loop reuse one allocation; `resize` only zero-fills the first
     /// time a larger draw grows it.
@@ -533,16 +535,17 @@ impl DeviceState {
         out: &mut Vec<u8>,
     ) -> Result<(), RenderError> {
         let setup = self.lighting_setup()?;
-        out.resize((end - start) * 36, 0);
+        let packed_stride = 28 + layout.stride - layout.uv_offset;
+        out.resize((end - start) * packed_stride, 0);
         for index in start..end {
             let begin = index * layout.stride;
             let vertex = &bytes[begin..begin + layout.stride];
             let lit = setup.evaluate(vertex, layout)?;
             let slot = index - start;
-            let dst = &mut out[slot * 36..(slot + 1) * 36];
+            let dst = &mut out[slot * packed_stride..(slot + 1) * packed_stride];
             dst[..12].copy_from_slice(&vertex[..12]);
             dst[12..28].copy_from_slice(bytemuck::bytes_of(&lit.diffuse));
-            dst[28..36].copy_from_slice(&vertex[layout.uv_offset..layout.uv_offset + 8]);
+            dst[28..].copy_from_slice(&vertex[layout.uv_offset..]);
         }
         Ok(())
     }
@@ -646,19 +649,12 @@ impl DeviceState {
             dst[12..16].copy_from_slice(&rhw.to_le_bytes());
             dst[16..20].copy_from_slice(&rgba_to_d3dcolor(lit.diffuse).to_le_bytes());
             dst[20..24].copy_from_slice(&rgba_to_d3dcolor(lit.specular).to_le_bytes());
-            let uv = [
-                f32::from_le_bytes(
-                    vertex[layout.uv_offset..layout.uv_offset + 4]
-                        .try_into()
-                        .unwrap(),
-                ),
-                f32::from_le_bytes(
-                    vertex[layout.uv_offset + 4..layout.uv_offset + 8]
-                        .try_into()
-                        .unwrap(),
-                ),
-            ];
             for (set, (flags, matrix)) in stage_transforms.iter().enumerate().take(texcoord_sets) {
+                let src = (layout.uv_offset + set * 8).min(layout.stride - 8);
+                let uv = [
+                    f32::from_le_bytes(vertex[src..src + 4].try_into().unwrap()),
+                    f32::from_le_bytes(vertex[src + 4..src + 8].try_into().unwrap()),
+                ];
                 let transformed = transform_texcoord(uv, matrix, *flags);
                 let offset = 24 + set * 8;
                 dst[offset..offset + 4].copy_from_slice(&transformed[0].to_le_bytes());
