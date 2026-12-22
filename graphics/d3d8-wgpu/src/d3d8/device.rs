@@ -966,6 +966,8 @@ impl SamplerKey {
     }
 }
 
+const DRAW_UPLOAD_CHUNK: usize = 1 << 20;
+
 /// Byte offsets of the per-draw uniforms inside `Device::draw_buffer`. Each is
 /// a multiple of the 256-byte uniform offset alignment; vertices follow.
 const DRAW_UB_TRANSFORM: u64 = 0;
@@ -1284,7 +1286,7 @@ impl Device {
             draw_buffer: Default::default(),
             draw_staging: std::cell::RefCell::new(wgpu::util::StagingBelt::new(
                 gpu.device.clone(),
-                1 << 20,
+                DRAW_UPLOAD_CHUNK as u64,
             )),
             draw_layouts,
             uniform_groups: Default::default(),
@@ -2612,14 +2614,17 @@ impl Device {
             label: Some("D3D8 draw batch"),
         });
         let mut staging = self.draw_staging.borrow_mut();
-        staging
-            .write_buffer(
-                &mut encoder,
-                db,
-                0,
-                wgpu::BufferSize::new(needed).expect("draw batch upload is nonempty"),
-            )
-            .copy_from_slice(&batch.data);
+        // Oversize belt chunks persist even when the next batch is just a few bytes larger.
+        for (index, chunk) in batch.data.chunks(DRAW_UPLOAD_CHUNK).enumerate() {
+            staging
+                .write_buffer(
+                    &mut encoder,
+                    db,
+                    (index * DRAW_UPLOAD_CHUNK) as u64,
+                    wgpu::BufferSize::new(chunk.len() as u64).unwrap(),
+                )
+                .copy_from_slice(chunk);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("D3D8 draw batch"),

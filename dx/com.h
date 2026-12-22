@@ -527,6 +527,7 @@ struct ComObj {
     std::shared_ptr<D3dHostResource> d3d8_resource;
     uint32_t d3d8_guest_backing = 0; // lifetime-owned vertex/index bytes in guest arena
     std::shared_ptr<D3dHostStorage> d3d8_storage;
+    uint64_t d3d8_next_frame_ns = 0;
     uint32_t d3d8_width = 0, d3d8_height = 0, d3d8_format = 0;
     uint32_t d3d8_factory = 0; // K_D3D8DEVICE: its IDirect3D8 object id
     uint32_t d3d8_owner = 0;   // K_D3D8SURFACE/K_D3D8TEXTURE: retained device object id

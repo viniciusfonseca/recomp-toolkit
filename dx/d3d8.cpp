@@ -1283,6 +1283,18 @@ void Dev_Present(X86 *c) {
             fflush(stderr);
             imports_unsupported(c);
         }
+#if RECOMP_D3D8_MAX_FPS > 0
+        constexpr uint64_t period = 1000000000ull / RECOMP_D3D8_MAX_FPS;
+        uint64_t now = os_monotonic_ns();
+        auto &deadline = dev->d3d8_next_frame_ns;
+        if (deadline > now) {
+            const uint32_t ms = uint32_t((deadline - now + 500000) / 1000000);
+            if (ms)
+                guest_sleep_ms(ms);
+            now = os_monotonic_ns();
+        }
+        deadline = (now >= deadline + period ? now : deadline) + period;
+#endif
         auto status = recomp::d3d::present(*dev->d3d8_device->value);
         if (!d3d_bridge_ok(status)) {
             com_ret(c, bridge_result(c, status));

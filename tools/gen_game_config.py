@@ -64,6 +64,7 @@ def render_header(cfg):
     lines.append("#define RECOMP_GAME_DIR %s" % c_string(Path(cfg["dir"]).resolve().as_posix()))
     lines.append("#define RECOMP_KIT_DIR %s" % c_string(Path(__file__).resolve().parents[1].as_posix()))
     lines.append("#define RECOMP_ENVIRONMENT_PASSTHROUGH %s" % c_string_list(cfg["environment"]["passthrough"]))
+    lines.append("#define RECOMP_D3D8_MAX_FPS %d" % cfg["render"]["d3d8_max_fps"])
     lines.append("#define RECOMP_FONT_FILES %s" % c_string_list(cfg["fonts"]["files"]))
     registry = ["{%s, %s, %s, %s}" % (
         c_string(key), c_string(name), c_string(value) if isinstance(value, str) else "0",
