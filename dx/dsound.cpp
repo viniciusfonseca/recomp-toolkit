@@ -16,6 +16,7 @@
 #include "dx.h"
 #include "audio3d.h"
 #include "host_api.h"
+#include "game_config.h"
 #include "../runtime/memory.h"
 #include "../runtime/win32.h"
 
@@ -818,11 +819,17 @@ bool stream_feed(ComObj *b, StreamRecord *r, uint32_t off, uint32_t len) {
 void Buffer_GetCaps(X86 *c) {
     ComObj *b = this_buffer(c);
     uint32_t out = arg(c, 1);
-    if (!b || !out || !gm_valid(out, 4)) {
+    if (!b || !out || !gm_valid(out, DSBCAPS_SIZE)) {
         com_ret(c, DSERR_INVALIDPARAM);
         return;
     }
-    if (rd32(out) != DSBCAPS_SIZE || !gm_valid(out, DSBCAPS_SIZE)) {
+#ifdef RECOMP_HOOK_DSOUND_GETCAPS_STACK_RETURN
+    const uint32_t esp = c->r[R_ESP];
+    if (out == esp + RECOMP_HOOK_DSOUND_GETCAPS_STACK_OFFSET &&
+        rd32(esp) == RECOMP_HOOK_DSOUND_GETCAPS_STACK_RETURN)
+        wr32(out, DSBCAPS_SIZE);
+#endif
+    if (rd32(out) != DSBCAPS_SIZE) {
         com_ret(c, DSERR_INVALIDPARAM);
         return;
     }
