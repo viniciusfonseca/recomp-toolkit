@@ -748,7 +748,7 @@ impl DeviceState {
                 "texture stage {stage} is active but only stages 0 through 3 are implemented"
             )));
         }
-        let op = |name: &str, value: u32| -> Result<(), RenderError> {
+        let op = |channel: Ts, value: u32| -> Result<(), RenderError> {
             match D3DTEXTUREOP::from_raw(value)? {
                 D3DTEXTUREOP::Disable
                 | D3DTEXTUREOP::SelectArg1
@@ -765,13 +765,28 @@ impl DeviceState {
                 | D3DTEXTUREOP::BlendFactorAlpha
                 | D3DTEXTUREOP::BlendCurrentAlpha
                 | D3DTEXTUREOP::DotProduct3 => Ok(()),
-                other => Err(fail(format!(
-                    "{name} = {other:?} is not in the implemented subset"
-                ))),
+                D3DTEXTUREOP::ModulateAlphaAddColor
+                | D3DTEXTUREOP::ModulateColorAddAlpha
+                | D3DTEXTUREOP::ModulateInvAlphaAddColor
+                | D3DTEXTUREOP::ModulateInvColorAddAlpha
+                    if channel == Ts::ColorOp =>
+                {
+                    Ok(())
+                }
+                other => {
+                    let name = if channel == Ts::ColorOp {
+                        "COLOROP"
+                    } else {
+                        "ALPHAOP"
+                    };
+                    Err(fail(format!(
+                        "D3DTSS_{name} = {other:?} is not in the implemented subset"
+                    )))
+                }
             }
         };
-        op("D3DTSS_COLOROP", color_op)?;
-        op("D3DTSS_ALPHAOP", alpha_op)?;
+        op(Ts::ColorOp, color_op)?;
+        op(Ts::AlphaOp, alpha_op)?;
         let arg = |name: &str, value: u32| -> Result<u32, RenderError> {
             let modifiers = value & !d3dta::SELECTMASK;
             if modifiers & !(d3dta::COMPLEMENT | d3dta::ALPHAREPLICATE) != 0 {

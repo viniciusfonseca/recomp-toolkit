@@ -1194,6 +1194,10 @@ fn color_op(
         case 13u: { r = mix(b.rgb, a.rgb, vec3<f32>(texel.a)); }
         case 14u: { r = mix(b.rgb, a.rgb, vec3<f32>(tfactor.a)); }
         case 16u: { r = mix(b.rgb, a.rgb, vec3<f32>(current.a)); }
+        case 18u: { r = a.rgb + a.a * b.rgb; }
+        case 19u: { r = a.rgb * b.rgb + vec3<f32>(a.a); }
+        case 20u: { r = a.rgb + (1.0 - a.a) * b.rgb; }
+        case 21u: { r = (vec3<f32>(1.0) - a.rgb) * b.rgb + vec3<f32>(a.a); }
         case 24u: { r = vec3<f32>(dotproduct3(a, b)); } // DOTPRODUCT3
         default: { r = current.rgb; }
     }
