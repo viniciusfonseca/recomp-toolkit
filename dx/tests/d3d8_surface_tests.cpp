@@ -960,8 +960,8 @@ static void test_caps() {
         {"MaxAnisotropy", 0x6c, 1u},          // anisotropic is linear
         {"FVFCaps", 0x8c, 2u},                // two texcoord sets
         {"TextureOpCaps", 0x90, 0x03feffffu}, // includes DOTPRODUCT3
-        {"MaxTextureBlendStages", 0x94, 2u},
-        {"MaxSimultaneousTextures", 0x98, 2u},
+        {"MaxTextureBlendStages", 0x94, 4u},
+        {"MaxSimultaneousTextures", 0x98, 4u},
         {"VertexProcessingCaps", 0x9c, 0x000000bbu},
         {"MaxActiveLights", 0xa0, 8u},
         {"MaxPrimitiveCount", 0xb4, 0x00555555u},
