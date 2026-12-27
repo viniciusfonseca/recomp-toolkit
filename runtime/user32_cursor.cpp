@@ -11,6 +11,7 @@
 
 namespace {
 std::map<uint32_t, HostCursor> cursors;
+std::map<std::pair<uint32_t, uint32_t>, uint32_t> shared_cursors;
 uint64_t cursor_revision = 1;
 uint32_t next_cursor = 0x000a0000;
 
@@ -181,9 +182,8 @@ uint32_t win32_load_cursor_file(X86 *c, const std::string &name) {
 // followed by the DIB, so it is framed as a one-image .cur for decode_cursor.
 // Windows shares a loaded resource cursor, so a repeated load returns its handle.
 uint32_t win32_load_cursor_resource(uint32_t module, uint32_t id) {
-    static std::map<std::pair<uint32_t, uint32_t>, uint32_t> loaded;
-    auto known = loaded.find({module, id});
-    if (known != loaded.end())
+    auto known = shared_cursors.find({module, id});
+    if (known != shared_cursors.end())
         return known->second;
     uint32_t bytes = 0,
              group = resource_data(resource_find(12, id, nullptr, module), &bytes, nullptr, module);
@@ -214,7 +214,7 @@ uint32_t win32_load_cursor_resource(uint32_t module, uint32_t id) {
     cursor.rates = {1};
     uint32_t handle = next_cursor++;
     cursors[handle] = std::move(cursor);
-    loaded[{module, id}] = handle;
+    shared_cursors[{module, id}] = handle;
     return handle;
 }
 
@@ -266,6 +266,9 @@ void win32_copy_cursor(uint32_t source, uint32_t destination, int width, int hei
 }
 
 void win32_delete_cursor(uint32_t handle) {
+    if (std::any_of(shared_cursors.begin(), shared_cursors.end(),
+                    [handle](const auto &entry) { return entry.second == handle; }))
+        return;
     cursors.erase(handle);
     gdi_delete_icon(handle);
     if (user32::g_cursor == handle) {
