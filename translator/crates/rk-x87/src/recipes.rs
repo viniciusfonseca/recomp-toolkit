@@ -535,7 +535,7 @@ fn post_flags(
         arch.x86.sf,
         arch.x86.af,
     );
-    let one = Varnode::constant(1, 1);
+    let one = Varnode::constant(1, 2);
     let zero = Varnode::constant(0, 1);
     let mut bit = |lowering: &mut X87Lowering, shift: u64, out: Varnode| {
         let shifted = if shift == 0 {
