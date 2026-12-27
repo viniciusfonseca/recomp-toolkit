@@ -1,6 +1,7 @@
 // The cooperative USER32 model used by windowed compiler frameworks. Handles
 // name runtime-owned state; callbacks always re-enter through guest_call.
 #include "user32_internal.h"
+#include "game_config.h"
 #include "memory.h"
 #include "win32.h"
 #include "resources.h"
@@ -1586,6 +1587,33 @@ void icon_info(X86 *c) {
     set_eax(c, 1);
 }
 
+void dialog_box_param_a(X86 *c) {
+#if defined(__APPLE__) && defined(RECOMP_HOOK_LICENSE_DIALOG_PROC)
+    // Resource 200 in the expansion's RTF dialog DLL. Let the guest DLL
+    // record the modal result just as it does after EndDialog on Windows.
+    if (arg(c, 1) == 200 && arg(c, 3) == RECOMP_HOOK_LICENSE_DIALOG_PROC) {
+        std::string dir = RECOMP_DEVELOPER_EXE;
+        dir.resize(dir.find_last_of('/') + 1);
+        const std::string helper = dir + "../build/License";
+        const std::string terms = dir + "eulax.rtf";
+        const char *argv[] = {helper.c_str(), terms.c_str(), nullptr};
+        OsChildProcess *child = os_child_spawn(argv);
+        uint32_t result = 0;
+        if (child) {
+            uint32_t code = 0;
+            int status;
+            while ((status = os_child_poll(child, 0, &code)) == OS_CHILD_RUNNING)
+                os_sleep_us(50000);
+            result = status == OS_CHILD_EXITED && code == 42;
+            os_child_close(child);
+        }
+        set_eax(c, result);
+        return;
+    }
+#endif
+    imports_unsupported(c);
+}
+
 const ImportShim shims[] = {
 #define U(name, n, fn) {"USER32.dll", name, n, fn}
     U("SetTimer", 4, set_timer),
@@ -1714,7 +1742,7 @@ const ImportShim shims[] = {
     // LHLogR imports the classic dialog API. The runtime has no modal dialog
     // implementation, so these stop by name with their known stdcall arity
     // rather than drifting the guest stack through an unknown-count stub.
-    U("DialogBoxParamA", 5, imports_unsupported),
+    U("DialogBoxParamA", 5, dialog_box_param_a),
     U("EndDialog", 2, imports_unsupported),
     U("IsDlgButtonChecked", 2, imports_unsupported),
     U("CheckDlgButton", 3, imports_unsupported),
