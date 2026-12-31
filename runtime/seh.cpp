@@ -9,6 +9,7 @@ void sched_atomic_unwind_to_esp(uint32_t esp);
 #include <cstdlib>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -165,6 +166,32 @@ void finish_dispatch(SehDispatch *d) {
 
 uint32_t call_handler(X86 *c, uint32_t reg, SehDispatch *d);
 
+std::mutex violation_mutex;
+char last_violation[768] = {};
+
+void remember_violation(const X86 &c, uint32_t nargs, uint32_t args) {
+    char stack[12 * 9 + 1] = {};
+    for (unsigned i = 0; i < 12 && gm_valid(c.r[R_ESP], (i + 1) * 4); ++i)
+        snprintf(stack + 9 * i, 10, " %08x", rd32(c.r[R_ESP] + 4 * i));
+    char access[64] = {};
+    if (nargs >= 2) {
+        const uint32_t op = rd32(args);
+        snprintf(access, sizeof access, "%s %08x ",
+                 op == 8   ? "execute"
+                 : op == 1 ? "write"
+                 : op == 0 ? "read"
+                           : "access",
+                 rd32(args + 4));
+    }
+    std::lock_guard<std::mutex> lock(violation_mutex);
+    snprintf(last_violation, sizeof last_violation,
+             "[host] last guest access violation: %snear EIP=%08x ESP=%08x EBP=%08x\n"
+             "[host] EAX=%08x ECX=%08x EDX=%08x EBX=%08x ESI=%08x EDI=%08x\n"
+             "[host] stack%s\n",
+             access, c.eip, c.r[R_ESP], c.r[R_EBP], c.r[R_EAX], c.r[R_ECX], c.r[R_EDX], c.r[R_EBX],
+             c.r[R_ESI], c.r[R_EDI], stack);
+}
+
 int raise_dispatch(X86 *c, uint32_t code, uint32_t flags, uint32_t nargs, uint32_t args,
                    uint32_t exception_address) {
     recomp_seh_validate_chain(c, "raise", "");
@@ -173,6 +200,8 @@ int raise_dispatch(X86 *c, uint32_t code, uint32_t flags, uint32_t nargs, uint32
         nargs = 15;
     if (nargs && (!args || !gm_valid(args, nargs * 4)))
         invalid_chain(c, 0, args, "invalid exception information");
+    if (code == 0xc0000005u)
+        remember_violation(*c, nargs, args);
     SehDispatch *d = new_dispatch(c, 0, exception_address);
     wr32(d->record, code);
     wr32(d->record + 4, flags);
@@ -224,6 +253,16 @@ uint32_t call_handler(X86 *c, uint32_t reg, SehDispatch *d) {
     return disposition;
 }
 } // namespace
+
+void seh_clear_last_access_violation() {
+    std::lock_guard<std::mutex> lock(violation_mutex);
+    last_violation[0] = 0;
+}
+
+void seh_print_last_access_violation(FILE *out) {
+    std::lock_guard<std::mutex> lock(violation_mutex);
+    fputs(last_violation, out);
+}
 
 extern "C" {
 

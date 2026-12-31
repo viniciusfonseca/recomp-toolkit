@@ -945,18 +945,35 @@ uint32_t com_live_count() {
 }
 
 void com_dump(FILE *out) {
-    static const char *kinds[] = {"none",      "ddraw",    "surface",  "palette", "clipper",
-                                  "d3ddevice", "viewport", "material", "light",   "dsound",
-                                  "dsbuffer",  "dinput",   "didevice"};
-    fprintf(out, "live COM objects (%u of %zu created):\n", com_live_count(), objects().size());
+    const auto live = com_live_count();
+    const bool compact = live > 128 && log_level() < 2;
+    uint32_t counts[IF_COUNT] = {};
+    fprintf(out, "live COM objects (%u of %zu created):\n", live, objects().size());
     for (const ComObj &o : objects()) {
         if (!o.alive)
             continue;
-        const char *k = (size_t)o.kind < sizeof kinds / sizeof *kinds ? kinds[o.kind] : "?";
-        fprintf(out, "  #%-3u %-10s refs=%-3d", o.id, k, o.refs);
+        ComIface iface = IF_NONE;
+        if (o.identity)
+            for (unsigned i = 1; i < IF_COUNT; ++i)
+                if (o.views[i] == o.identity) {
+                    iface = ComIface(i);
+                    break;
+                }
+        if (compact) {
+            ++counts[iface];
+            continue;
+        }
+        fprintf(out, "  #%-3u %s kind=%u refs=%-3d", o.id, com_iface_name(iface), unsigned(o.kind),
+                o.refs);
         if (o.kind == K_SURFACE)
             fprintf(out, " %ux%ux%u pitch=%u pixels=%08x caps=%08x%s", o.width, o.height, o.bpp,
                     o.pitch, o.pixels, o.caps, o.is_primary ? " primary" : "");
         fprintf(out, "\n");
+    }
+    if (compact) {
+        for (unsigned i = 0; i < IF_COUNT; ++i)
+            if (counts[i])
+                fprintf(out, "  %s: %u\n", com_iface_name(ComIface(i)), counts[i]);
+        fprintf(out, "  RECOMP_LOG=2 lists individual objects\n");
     }
 }

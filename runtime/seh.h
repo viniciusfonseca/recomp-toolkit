@@ -63,6 +63,9 @@ uint32_t recomp_seh_test_frame_count(X86 *c);
 
 #ifdef __cplusplus
 #include "guest.h"
+#include <cstdio>
+void seh_clear_last_access_violation();
+void seh_print_last_access_violation(FILE *out);
 static inline void recomp_seh_validate_chain(X86 *c, const char *phase, const char *detail) {
     if (c && log_level() >= 2)
         recomp_seh_validate_chain_body(c, phase, detail);

@@ -6,6 +6,7 @@
 #include "page_overlay.h"
 
 #include "../runtime/guest.h"
+#include "../runtime/seh.h"
 #include "../runtime/loader.h"
 #include "../runtime/memory.h"
 #include "../runtime/imports.h"
@@ -516,6 +517,7 @@ void load_extra_code() {
 }
 
 bool boot_load(const BootOptions &opts) {
+    seh_clear_last_access_violation();
     g_opt = opts;
     g_window_next_ns = g_primary_present_ns = 0;
 
@@ -774,8 +776,11 @@ void boot_request_close(const char *reason) {
 }
 
 void boot_print_exit_code(FILE *out) {
-    if (process_exited())
-        fprintf(out, "guest exit code:    %u\n", process_exit_code());
+    if (!process_exited())
+        return;
+    fprintf(out, "guest exit code:    %u\n", process_exit_code());
+    if (process_exit_code() == 0xc0000005u)
+        seh_print_last_access_violation(out);
 }
 
 void boot_print_dx_objects(FILE *out) {
